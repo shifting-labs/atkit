@@ -1,0 +1,254 @@
+"""A reader for Claude Code's own session logs: it turns each session file into AtKit's events, one file at a time.
+
+Claude Code logs no "ready" claim. So the work a person asked for counts as one result, marked `implied`, where the
+agent last stopped by itself before the person wrote again or the session ended. A turn the harness starts by itself
+goes on with the same work. Work that changed no file gives no result, nor does work the agent was still doing when the
+person wrote. A command sent to the background ends where the harness's notice says how it went. Only names, times
+and outcomes are taken: no prompt, no command line and no file content goes into an event, except a commit's name read from the line
+`git commit` prints. `said` alone reads what was said, to show it back to the person who said it and keep it nowhere."""
+
+import glob
+import json
+from pathlib import Path
+import re
+import shlex
+import time
+
+from atkit.events import checked
+from atkit.heldup import fingerprint, prints
+
+HOME = Path.home() / ".claude" / "projects"
+WRITERS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
+READERS = frozenset({"Read", "Grep", "Glob", "LS", "ToolSearch", "WebFetch", "WebSearch", "TodoWrite"})
+# ponytail: a build or a test is found by the words of its command line. Add a tool's words here when it is missed.
+CHECK = re.compile(r"\b(pytest|unittest|tox|nox|mvnw?|gradlew?|jest|vitest|ctest|tsc)\b|\b(npm|pnpm|yarn)\s+(run\s+)?(test|build|lint)\b"
+                   r"|\b(cargo|go|dotnet|bazel)\s+(test|build|check|vet)\b|\bmake\b")
+COMMITTED = re.compile(r"^\[[^\]\n]* ([0-9a-f]{7,40})\]", re.MULTILINE)  # what `git commit` prints: [branch 4f2a9c1] subject
+WRAPPERS = frozenset({"env", "time", "command", "sudo", "nice"})
+MOVED = re.compile(r"^\s*cd\s+[^;&|\n]+(&&|;|\n)\s*")  # a leading `cd X &&`, `cd X;` or `cd X` on a line of its own
+SHOWN = 300  # how much of a message is shown back to the person who labels a result
+# The notice the harness sends when a command it ran in the background is over. The call's id and the status come first
+# and are the harness's own; the summary after them quotes words the agent wrote, so the exit code is read at its end.
+NOTICE = re.compile(r"<task-notification>.*?<tool-use-id>([^<]+)</tool-use-id>.*?<status>([^<]+)</status>(.*?)</task-notification>", re.DOTALL)
+# What the harness puts around a person's own words in a message: reminders of its own, and marks of a reply.
+ASIDE = re.compile(r"<system-reminder>.*?</system-reminder>|<!--.*?-->", re.DOTALL)
+EXIT = re.compile(r"\(exit code (-?\d+)\)\s*</summary>")
+
+
+def program(command):
+    """The program a command line runs, by plain name, after a leading `cd X` and any variable settings."""
+    while MOVED.match(command):
+        command = MOVED.sub("", command, count=1)
+    try:
+        words = shlex.split(command)
+    except ValueError:  # an unbalanced quote
+        words = command.split()
+    while words and (words[0] in WRAPPERS or ("=" in words[0] and not words[0].startswith("-"))):
+        words = words[1:]
+    return Path(words[0]).name if words else "unnamed"
+
+
+def edited(outcome):
+    """The lines an edit added and removed, as two sets of fingerprints, from what the log says of the edit. A file
+    that was created has no patch: all of its lines were added."""
+    added, removed = set(), set()
+    for hunk in outcome.get("structuredPatch") or ():
+        for line in (hunk.get("lines") or ()) if isinstance(hunk, dict) else ():
+            if isinstance(line, str) and line[:1] in ("+", "-"):
+                (added if line[0] == "+" else removed).add(fingerprint(line[1:]))
+    if not added and not removed and isinstance(outcome.get("content"), str):
+        added = prints(outcome["content"])
+    return added - {None}, removed - {None}
+
+
+def read(folder=None, days=None):
+    """AtKit's events for every session file under a folder, Claude Code's own by default. With `days`, only the
+    sessions changed in the last that many days. ValueError when the folder is not there."""
+    folder = Path(folder) if folder else HOME
+    if not folder.is_dir():
+        raise ValueError(f"{folder} is not a folder")
+    return stream(folder, time.time() - days * 86400 if days else 0)
+
+
+def stream(folder, since):
+    for path in sorted(folder.rglob("*.jsonl")):
+        if path.stat().st_mtime >= since:
+            yield from session(path)
+
+
+def entries(path):
+    """The lines of a session file that belong to the main conversation, parsed."""
+    with path.open(errors="replace") as lines:
+        for line in lines:
+            # A session file holds many other kinds of line, some very large. Only these two are worth parsing.
+            if '"type":"user"' not in line and '"type":"assistant"' not in line:
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue  # a line cut off by a crash
+            if isinstance(entry, dict) and not entry.get("isSidechain") and isinstance(entry.get("message"), dict) and entry.get("timestamp"):
+                yield entry
+
+
+def copied(entry, path):
+    """Whether a line was copied into this file from another session. A session that is continued or forked starts a
+    new file with the old one's lines in it, each still naming the session that logged it. Reading those as this
+    session's would give the same work twice, so a line counts in its own session's file alone.
+    ponytail: a copy whose own file is gone from the disk is not counted at all."""
+    return entry.get("sessionId") not in (None, path.stem)
+
+
+def words(entry):
+    """The text of a line's message, or None when it holds none."""
+    content = entry["message"].get("content")
+    if isinstance(content, str):
+        return content
+    texts = [str(block.get("text") or "") for block in content if isinstance(block, dict) and block.get("type") == "text"] if isinstance(content, list) else []
+    return "\n".join(texts) if texts else None
+
+
+def opening(entry):
+    """The words of a line that starts a turn, or None for any other line. A turn starts with a line from the user's
+    side that brings no tool's result back and is not a note the harness wrote for itself."""
+    content = entry["message"].get("content")
+    returned = isinstance(content, list) and any(isinstance(block, dict) and block.get("type") == "tool_result" for block in content)
+    return None if entry.get("type") != "user" or entry.get("isMeta") or returned else words(entry)
+
+
+def outcomes(text):
+    """What a notice says of commands that ran in the background, as (the call's id, whether it failed). A command that
+    was stopped has no outcome: it did not fail, and it did not pass."""
+    for call, status, rest in NOTICE.findall(text):
+        codes = EXIT.findall(rest)  # the last one is the harness's own, after any the agent's words speak of
+        if status in ("completed", "failed"):
+            yield call, int(codes[-1]) != 0 if codes else status == "failed"
+
+
+def by_person(entry):
+    """Whether a line that starts a turn is a new ask from a person, and not the harness going on by itself: with a
+    notice that a background job has finished, a reminder, a monitor's event or a summary it wrote. A line that names
+    its origin is believed. One that names none is a person's unless another mark says otherwise, as older logs name
+    none."""
+    origin = entry.get("origin")
+    if isinstance(origin, dict) and origin.get("kind"):
+        return origin["kind"] == "human"
+    return not entry.get("isCompactSummary") and entry.get("promptSource") != "system" and entry.get("turnOrigin") in (None, "human")
+
+
+def said(task, turn, folder=None):
+    """What was said around a turn, each cut short, as (asked, answered, next, began): the last message a person sent
+    at or before the turn, the agent's closing words in it, the person's first message after it, and, where no person
+    had asked, the words the task began with, as when another session starts one. They are read from the session's
+    own log only to be shown back to that person when they label a result by hand, and are kept nowhere. Each is None
+    where the log holds none, and all are when the session is not found."""
+    path = next(Path(folder or HOME).rglob(glob.escape(task) + ".jsonl"), None)
+    asked = answered = after = began = None
+    turns = 0
+    for entry in entries(path) if path else ():
+        start, old = opening(entry), copied(entry, path)
+        if start is None:
+            if turns == turn and entry.get("type") == "assistant" and not old:
+                answered = words(entry) or answered  # the last of them closes the turn
+            continue
+        # The lines copied from an earlier session start no turn of this one. They still say what was asked before it.
+        turns += not old
+        own = ASIDE.sub(" ", start).strip()  # the person's own words, without what the harness put around them
+        if turns <= turn:
+            began = began or own or None
+        if not own or not by_person(entry):
+            continue  # a reminder alone, or the harness going on by itself
+        if turns > turn:
+            after = own
+            break
+        asked = own
+    return tuple(" ".join(one.split())[:SHOWN] if one is not None else None for one in (asked, answered, after, None if asked else began))
+
+
+def session(path):
+    """The events of one session file. The file's name is the task, so a file holds one task whatever its lines say."""
+    task, turn, repo = path.stem, 0, None
+    wrote, commit, counted, calls = False, None, set(), {}
+    running = set()  # the commands in the background whose outcome has not come yet
+    ended = None  # when, in which turn and where the agent last stopped by itself; None while it is at work
+
+    def event(kind, at, **fields):
+        return checked({"kind": kind, "task": task, "turn": turn, "at": at, **fields})
+
+    def result():
+        """What the agent did since the person's last message, as one result: it changed files and stopped by itself."""
+        if wrote and ended:
+            at, last, where = ended
+            yield event("result", at, turn=last, ready=True, implied=True, **({"repo": where} if where else {}), **({"commit": commit} if commit else {}))
+
+    for entry in entries(path):
+        if copied(entry, path):
+            continue
+        at, message = entry["timestamp"], entry["message"]
+        repo = entry.get("cwd") or repo
+        content = message.get("content")
+        blocks = [block for block in content if isinstance(block, dict)] if isinstance(content, list) else []
+        if entry.get("type") == "user":
+            outcome = entry.get("toolUseResult") if isinstance(entry.get("toolUseResult"), dict) else {}
+            for block in blocks:
+                if block.get("type") != "tool_result" or block.get("tool_use_id") not in calls:
+                    continue
+                tool, committing, target, background = calls.pop(block["tool_use_id"])
+                failed = bool(block.get("is_error"))
+                if not failed and (background or outcome.get("backgroundTaskId")):
+                    # The command went to the background, by the agent's wish or after waiting too long. This line only
+                    # says that it started; the call ends where a notice says how it went.
+                    running.add(block["tool_use_id"])
+                    continue
+                changed = (tool in WRITERS and not failed) or bool(outcome.get("bashEditDiff"))
+                wrote = wrote or changed
+                if committing and COMMITTED.search(str(outcome.get("stdout") or "")):
+                    commit = COMMITTED.search(str(outcome["stdout"])).group(1)
+                # A search that found nothing ends with exit code 1. The tally counts that on its own, by the code.
+                nothing = outcome.get("returnCodeInterpretation") == "No matches found"
+                lines = {}
+                if changed and target:
+                    added, removed = edited(outcome)
+                    # Fingerprints only: enough to tell whether a line is still there, and not enough to read it.
+                    lines = {"files": [target], **({"added": {target: sorted(added)}} if added else {}), **({"removed": {target: sorted(removed)}} if removed else {})}
+                yield event("call_end", at, id=block["tool_use_id"], failed=failed,
+                            wrote=True if changed else False if tool in READERS else None, **({"exit": 1} if nothing else {}), **lines)
+            if opening(entry) is not None:
+                person = by_person(entry)
+                if person:
+                    # The person is back. A turn the harness starts by itself does not end the work: it goes on with it.
+                    yield from result()
+                    wrote, commit, ended = False, None, None
+                turn += 1
+                yield event("turn_start", at, started_by="person" if person else "automation")
+                for call, failed in () if person else outcomes(opening(entry)):
+                    if call in running:
+                        running.discard(call)
+                        yield event("call_end", at, id=call, failed=failed, wrote=None)
+                if person:
+                    yield event("message", at, mode="start")
+        elif entry.get("type") == "assistant":
+            for block in blocks:
+                if block.get("type") != "tool_use" or not isinstance(block.get("id"), str) or block["id"] in calls:
+                    continue
+                inputs = block["input"] if isinstance(block.get("input"), dict) else {}
+                command = str(inputs.get("command") or "")
+                if block.get("name") == "Bash":
+                    name = program(command)
+                    calls[block["id"]] = ("Bash", name == "git" and " commit" in command, None, bool(inputs.get("run_in_background")))
+                    yield event("call_start", at, id=block["id"], type="command", name=name, check=bool(CHECK.search(command)))
+                else:
+                    # The path a writing tool was given stays in the events on this machine; no report copies it.
+                    calls[block["id"]] = (block.get("name"), False, inputs.get("file_path") if isinstance(inputs.get("file_path"), str) else None, False)
+                    yield event("call_start", at, id=block["id"], type="tool", name=str(block.get("name")).split("__")[-1])
+            usage = message.get("usage")
+            if isinstance(usage, dict) and message.get("id") not in counted:  # one message can span several lines
+                counted.add(message.get("id"))
+                yield event("usage", at, model=message.get("model"), input=usage.get("input_tokens"), cached_input=usage.get("cache_read_input_tokens"),
+                            output=usage.get("output_tokens"))
+            stopped = message.get("stop_reason") == "end_turn"
+            if stopped:
+                yield event("turn_end", at, outcome="completed")
+            # Every line of a message that ends a turn says so. Any other line means the agent is at work again.
+            ended = (at, turn, repo) if stopped else None
+    yield from result()

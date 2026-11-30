@@ -1,0 +1,9 @@
+{"format": "atkit", "version": 1}
+{"kind": "turn_start", "task": "fix-date-parse", "turn": 1, "at": "2026-11-02T09:00:00Z", "provider": "example", "model": "model-a", "effort": "high", "setup": "3fa9c1d2-91be07aa", "started_by": "person"}
+{"kind": "message", "task": "fix-date-parse", "turn": 1, "at": "2026-11-02T09:00:00Z", "mode": "start"}
+{"kind": "call_start", "task": "fix-date-parse", "turn": 1, "at": "2026-11-02T09:01:10Z", "id": "c1", "type": "tool", "name": "edit"}
+{"kind": "call_end", "task": "fix-date-parse", "turn": 1, "at": "2026-11-02T09:01:12Z", "id": "c1", "failed": false, "wrote": true}
+{"kind": "call_start", "task": "fix-date-parse", "turn": 1, "at": "2026-11-02T09:01:40Z", "id": "c2", "type": "command", "name": "pytest", "line": "pytest tests"}
+{"kind": "call_end", "task": "fix-date-parse", "turn": 1, "at": "2026-11-02T09:02:07Z", "id": "c2", "failed": false, "exit": 0, "wrote": false}
+{"kind": "result", "task": "fix-date-parse", "turn": 1, "at": "2026-11-02T09:02:30Z", "ready": true, "commit": "4f2a9c1"}
+{"kind": "turn_end", "task": "fix-date-parse", "turn": 1, "at": "2026-11-02T09:02:31Z", "outcome": "completed"}

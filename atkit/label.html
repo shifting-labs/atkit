@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AtKit: check the labels</title>
+<style nonce="{{nonce}}">
+  :root {
+    color-scheme: light dark;
+    --ink: #1d1d1b; --soft: #66665f; --line: #dcdbd4; --paper: #f8f7f3; --card: #ffffff; --accent: #275d4f; --on-accent: #ffffff; --mark: #8a4b12;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --ink: #eceae4; --soft: #a5a49c; --line: #3b3b37; --paper: #161614; --card: #1f1f1c; --accent: #8fcab5; --on-accent: #0f211b; --mark: #e0a96b; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 46rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; margin-bottom: 1.5rem; }
+  h1 { font-size: 1.35rem; font-weight: 600; margin: 0; }
+  h2 { font-size: 1.05rem; font-weight: 600; margin: 2rem 0 0.5rem; }
+  p { margin: 0 0 0.75rem; }
+  .soft { color: var(--soft); }
+  .small { font-size: 0.875rem; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 1.1rem 1.25rem; }
+  dl { margin: 0; }
+  dt { color: var(--soft); font-size: 0.8rem; letter-spacing: 0.02em; margin-top: 0.9rem; }
+  dt:first-child { margin-top: 0; }
+  dd { margin: 0.15rem 0 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .names { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.875rem; }
+  .ask { margin: 1.5rem 0 0.75rem; }
+  .answers { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
+  button { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 0.55rem 0.95rem; cursor: pointer; }
+  button:hover { border-color: var(--soft); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button[aria-pressed="true"], button.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  button.plain { border-color: transparent; background: none; color: var(--soft); padding-inline: 0.4rem; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  kbd { font: 0.75rem ui-monospace, SFMono-Regular, Menlo, monospace; opacity: 0.7; margin-left: 0.4rem; }
+  table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+  th, td { text-align: left; padding: 0.4rem 0.6rem 0.4rem 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--soft); font-weight: 500; }
+  td.count, th.count { text-align: right; font-variant-numeric: tabular-nums; }
+  .differs { color: var(--mark); }
+  .card:focus { outline: none; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { padding: 0.6rem 0; border-bottom: 1px solid var(--line); }
+  li p { margin: 0; overflow-wrap: anywhere; }
+  .verdict { font-size: 1.2rem; margin-bottom: 0.4rem; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Check the labels</h1>
+    <span class="soft small" id="progress" aria-live="polite"></span>
+  </header>
+
+  <section id="loading"><p class="soft">Loading the sample.</p></section>
+
+  <section id="failed" hidden>
+    <p>The page could not reach AtKit. It may have been stopped.</p>
+    <p class="soft small" id="why"></p>
+  </section>
+
+  <section id="empty" hidden><p id="none"></p></section>
+
+  <section id="label" hidden>
+    <p class="soft">AtKit calls each piece of your agent's work held up or not, by a rule. Here is a sample of that work. Say what you think of each piece, and at the end AtKit shows how often its rule agrees with you.</p>
+    <p class="soft small" id="gone" hidden></p>
+    <div class="card" id="card" tabindex="-1">
+      <dl>
+        <dt>When and where</dt><dd id="when"></dd>
+        <dt id="files-name">Files it changed</dt><dd id="files" class="names"></dd>
+        <dt id="began-name">The task began with</dt><dd id="began"></dd>
+        <dt id="asked-name">You asked</dt><dd id="asked"></dd>
+        <dt id="answered-name">The agent said at the end</dt><dd id="answered"></dd>
+        <dt id="next-name">You said next</dt><dd id="next"></dd>
+      </dl>
+    </div>
+    <p class="ask">Did this work hold up? <span class="soft">It held up if what the agent left was kept as it was. It did not if it was later fixed, redone, changed again or thrown away, even when it looked fine at first.</span></p>
+    <div class="answers">
+      <button type="button" data-label="held up">Held up<kbd>H</kbd></button>
+      <button type="button" data-label="did not hold up">Did not hold up<kbd>N</kbd></button>
+      <button type="button" data-label="not clear">Cannot tell<kbd>U</kbd></button>
+      <button type="button" class="plain" id="back">Back</button>
+    </div>
+    <p class="soft small ask">AtKit's own label is hidden until you have answered them all. Each answer is saved at once, so you can stop and come back.</p>
+  </section>
+
+  <section id="done" hidden>
+    <p class="verdict" id="verdict"></p>
+    <p id="evidence"></p>
+    <p class="soft small" id="note"></p>
+    <h2>Every pair of labels</h2>
+    <table id="pairs"></table>
+    <h2>Each result</h2>
+    <ul id="each"></ul>
+    <p class="ask"><button type="button" class="main" id="stop">Done</button></p>
+  </section>
+
+  <section id="closed" hidden><p>AtKit's page has stopped. You can close this tab.</p></section>
+</main>
+<script nonce="{{nonce}}">
+  const base = location.pathname.replace(/\/$/, "");
+  const $ = (id) => document.getElementById(id);
+  const LABELS = ["held up", "did not hold up", "not clear"];
+  const KEYS = {h: "held up", n: "did not hold up", u: "not clear"};
+  const VERDICTS = {
+    "match": "AtKit's labels match yours.",
+    "do not match": "AtKit's labels do not match yours.",
+    "not clear": "It is not clear yet whether AtKit's labels match yours.",
+    "not known": "Not known: there is no result that both you and AtKit decided.",
+  };
+  let items = [], given = {}, at = 0, busy = false;
+
+  function show(name) {
+    for (const section of document.querySelectorAll("main > section")) section.hidden = section.id !== name;
+  }
+
+  async function call(name, body) {
+    const options = body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)};
+    const response = await fetch(`${base}/${name}`, options);
+    if (response.status === 409) return null;
+    if (!response.ok) throw new Error(`${name} answered ${response.status}`);
+    return response.json();
+  }
+
+  function fail(error) {
+    $("why").textContent = String(error && error.message || error);
+    $("progress").textContent = "";
+    show("failed");
+  }
+
+  function field(name, text) {
+    $(name).textContent = text || "";
+    $(name).hidden = $(`${name}-name`).hidden = !text;
+  }
+
+  function draw() {
+    const item = items[at];
+    $("progress").textContent = `${at + 1} of ${items.length}`;
+    $("when").textContent = item.repo ? `${item.when}, in ${item.repo}` : item.when;
+    field("files", item.files.join(", ") + (item.more ? ` and ${item.more} more` : ""));
+    field("began", item.began);
+    field("asked", item.asked);
+    field("answered", item.answered);
+    field("next", item.next);
+    for (const button of document.querySelectorAll("[data-label]")) button.setAttribute("aria-pressed", String(given[item.key] === button.dataset.label));
+    $("back").disabled = at === 0;
+    show("label");
+    // The button just pressed must not look like the answer to the next result, nor take the next Enter for one.
+    $("card").focus({preventScroll: true});
+  }
+
+  async function answer(label) {
+    if (busy || $("label").hidden) return;
+    busy = true;
+    try {
+      const item = items[at];
+      await call("answer", {key: item.key, label});
+      given[item.key] = label;
+      // On to the next result that has no answer yet, looking past the end and round to the start.
+      const left = items.map((_, index) => (at + 1 + index) % items.length).find((index) => !(items[index].key in given));
+      if (left === undefined) await finish();
+      else { at = left; draw(); }
+    } catch (error) { fail(error); } finally { busy = false; }
+  }
+
+  function row(table, cells, head) {
+    const line = table.insertRow();
+    cells.forEach((cell, index) => {
+      const made = line.appendChild(document.createElement(head ? "th" : "td"));
+      made.textContent = cell;
+      if (index > 0) made.className = "count";
+    });
+  }
+
+  function line(parent, text, kind) {
+    const made = parent.appendChild(document.createElement("p"));
+    made.textContent = text;
+    if (kind) made.className = kind;
+  }
+
+  async function finish() {
+    const result = await call("result");
+    if (!result) { at = items.findIndex((item) => !(item.key in given)); return draw(); }
+    $("progress").textContent = `${items.length} of ${items.length}`;
+    $("verdict").textContent = VERDICTS[result.decision];
+    const whole = (value) => Math.round(value);
+    const range = result.low === null ? "too few for a range" : `${whole(result.low)} to ${whole(result.high)}`;
+    $("evidence").textContent = result.share === null ? "" :
+      `You and AtKit agree on ${whole(result.share)}% (${range}) of the ${result.decided} results that both of you decided. The bar is ${result.bar}%.`;
+    $("note").textContent = "The range says where the share could lie had other work been sampled. A result that you or AtKit could not decide is left out of the share.";
+    const count = (mine, theirs) => (result.pairs.find((pair) => pair[0] === mine && pair[1] === theirs) || [0, 0, 0])[2];
+    const pairs = $("pairs");
+    pairs.replaceChildren();
+    row(pairs, ["AtKit's label", ...LABELS.map((label) => `You: ${label}`)], true);
+    for (const mine of [...LABELS, "gone"]) {
+      // AtKit draws only results it decided. The other two rows show up when a rule has changed since, or a result is gone.
+      if (!["held up", "did not hold up"].includes(mine) && !LABELS.some((theirs) => count(mine, theirs))) continue;
+      row(pairs, [mine === "gone" ? "not read now" : mine, ...LABELS.map((theirs) => count(mine, theirs))]);
+    }
+    const each = $("each");
+    each.replaceChildren();
+    for (const item of result.items) {
+      const differs = item.mine !== item.theirs && item.mine !== "not clear" && item.theirs !== "not clear";
+      const entry = each.appendChild(document.createElement("li"));
+      line(entry, `${item.when}: ${item.files.join(", ")}${item.more ? ` and ${item.more} more` : ""}`, "names");
+      line(entry, `You: ${item.theirs}. AtKit: ${item.mine}${differs ? ", which differs." : "."}`, differs ? "differs" : "");
+      line(entry, `AtKit's signs: check ${item.signals.check}, tests ${item.signals.tests}, ${item.signals.again}, ${item.signals.kept}.`, "soft small");
+    }
+    show("done");
+  }
+
+  async function start() {
+    try {
+      const sample = await call("items");
+      items = sample.items;
+      given = sample.given;
+      if (!items.length) {
+        $("none").textContent = sample.gone
+          ? "The results of this sample are not among those AtKit read this time. Read as far back as when the sample was drawn, or name another labels file to draw a new one."
+          : "AtKit decided no result, so there is none to check.";
+        return show("empty");
+      }
+      if (sample.gone) {
+        $("gone").textContent = `${sample.gone} results of the sample are not among those read this time, and are left out.`;
+        $("gone").hidden = false;
+      }
+      at = items.findIndex((item) => !(item.key in given));
+      if (at < 0) return await finish();
+      draw();
+    } catch (error) { fail(error); }
+  }
+
+  for (const button of document.querySelectorAll("[data-label]")) button.addEventListener("click", () => answer(button.dataset.label));
+  $("back").addEventListener("click", () => { if (at > 0) { at -= 1; draw(); } });
+  $("stop").addEventListener("click", async () => { try { await call("stop", {}); } catch (error) { /* it has stopped already */ } $("progress").textContent = ""; show("closed"); });
+  document.addEventListener("keydown", (event) => {
+    if (event.metaKey || event.ctrlKey || event.altKey || $("label").hidden) return;
+    const label = KEYS[event.key.toLowerCase()];
+    if (label) answer(label);
+    else if (event.key === "ArrowLeft") $("back").click();
+  });
+  start();
+</script>
+</body>
+</html>

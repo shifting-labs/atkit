@@ -1,0 +1,10 @@
+{"format": "atkit", "version": 1}
+{"kind": "turn_start", "task": "rename-flag", "turn": 1, "at": "2026-11-04T09:00:00Z", "provider": "example", "model": "model-a", "effort": "high", "setup": "3fa9c1d2-91be07aa", "started_by": "person"}
+{"kind": "message", "task": "rename-flag", "turn": 1, "at": "2026-11-04T09:00:00Z", "mode": "start"}
+{"kind": "call_start", "task": "rename-flag", "turn": 1, "at": "2026-11-04T09:01:00Z", "id": "c1", "type": "command", "name": "pytest", "line": "pytest tests"}
+{"kind": "call_end", "task": "rename-flag", "turn": 1, "at": "2026-11-04T09:01:30Z", "id": "c1", "failed": false, "exit": 0, "wrote": false}
+{"kind": "call_start", "task": "rename-flag", "turn": 1, "at": "2026-11-04T09:02:00Z", "id": "c2", "type": "tool", "name": "edit"}
+{"kind": "call_end", "task": "rename-flag", "turn": 1, "at": "2026-11-04T09:02:04Z", "id": "c2", "failed": false, "wrote": true}
+{"kind": "result", "task": "rename-flag", "turn": 1, "at": "2026-11-04T09:02:20Z", "ready": true, "commit": "c03d5aa"}
+{"kind": "turn_end", "task": "rename-flag", "turn": 1, "at": "2026-11-04T09:02:21Z", "outcome": "completed"}
+{"kind": "message", "task": "rename-flag", "turn": 1, "at": "2026-11-04T09:10:00Z", "mode": "start"}

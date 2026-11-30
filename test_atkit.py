@@ -1,0 +1,1158 @@
+"""Run with `python -m unittest` from the repository's root."""
+
+import contextlib
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+
+import atkit
+from atkit import claude_code, cli, heldup, page
+
+START = datetime(2026, 1, 1, tzinfo=timezone.utc)
+EXAMPLES = Path(__file__).parent / "examples" / "events"
+GOOD = {"check": "passed", "tests": "kept", "again": "left alone", "kept": "merged as it was", "follow_up": "none"}
+
+
+def at(seconds):
+    return START + timedelta(seconds=seconds)
+
+
+def call(name, start, end, task="t", **ended):
+    identity = f"{name}-{start}"
+    return [{"kind": "call_start", "task": task, "turn": 1, "at": at(start), "id": identity, "type": "command", "name": name},
+            {"kind": "call_end", "task": task, "turn": 1, "at": at(end), "id": identity, **ended}]
+
+
+def result(seconds=100, task="t", **fields):
+    return {"kind": "result", "task": task, "turn": 1, "at": at(seconds), "ready": True, **fields}
+
+
+def message(seconds, task="t"):
+    return {"kind": "message", "task": task, "turn": 1, "at": at(seconds), "mode": "start"}
+
+
+class TestLabel(unittest.TestCase):
+    def test_all_good_signs_hold_up(self):
+        self.assertEqual(atkit.label(GOOD), "held up")
+
+    def test_a_strong_bad_sign_decides_first(self):
+        for bad in ({"kept": "reverted"}, {"kept": "reworked"}, {"check": "failed"}):
+            self.assertEqual(atkit.label({**GOOD, **bad}), "did not hold up")
+
+    def test_anything_else_is_not_clear(self):
+        for unsure in ({"kept": "not merged yet"}, {"check": "none ran"}, {"tests": "weakened"}, {"again": "changed again"}, {"kept": "not known"}):
+            self.assertEqual(atkit.label({**GOOD, **unsure}), "not clear")
+
+    def test_a_later_message_counts_only_where_no_call_names_its_files(self):
+        # With the files known and left alone, a later message is new work and does not keep the result from holding up.
+        self.assertEqual(atkit.label({**GOOD, "follow_up": "came"}), "held up")
+        self.assertEqual(atkit.label({**GOOD, "again": "not known", "follow_up": "none"}), "held up")
+        self.assertEqual(atkit.label({**GOOD, "again": "not known", "follow_up": "came"}), "not clear")
+        self.assertEqual(atkit.label({**GOOD, "again": "not known", "follow_up": "not known"}), "not clear")
+
+
+class TestCheck(unittest.TestCase):
+    def check(self, *calls):
+        return heldup.check([event for one in calls for event in one], result())
+
+    def test_a_test_that_passes_after_the_last_write(self):
+        self.assertEqual(self.check(call("edit", 10, 11, wrote=True), call("pytest", 20, 30, failed=False)), "passed")
+
+    def test_a_test_that_ran_before_the_last_write_does_not_count(self):
+        self.assertEqual(self.check(call("pytest", 20, 30, failed=False), call("edit", 40, 41, wrote=True)), "none ran")
+
+    def test_the_last_test_decides(self):
+        self.assertEqual(self.check(call("edit", 10, 11, wrote=True), call("pytest", 20, 30, failed=False), call("pytest", 40, 50, failed=True)), "failed")
+
+    def test_no_call_says_whether_it_wrote(self):
+        self.assertEqual(self.check(call("edit", 10, 11), call("pytest", 20, 30, failed=False)), "not known")
+
+    def test_a_test_writing_its_own_caches_is_not_a_write(self):
+        self.assertEqual(self.check(call("edit", 10, 11, wrote=True), call("pytest", 20, 30, failed=False, wrote=True)), "passed")
+
+    def test_a_harness_can_mark_its_own_check(self):
+        marked = call("verify.sh", 20, 30, failed=False)
+        marked[0]["check"] = True
+        self.assertEqual(self.check(call("edit", 10, 11, wrote=True), marked), "passed")
+
+    def test_a_harness_that_says_a_call_is_no_check_is_believed(self):
+        # The name alone would make it a check; the harness knows it was, say, sent to the background.
+        unmarked = call("pytest", 20, 30, failed=False)
+        self.assertEqual(self.check(call("edit", 10, 11, wrote=True), unmarked), "passed")
+        unmarked[0]["check"] = False
+        self.assertEqual(self.check(call("edit", 10, 11, wrote=True), unmarked), "none ran")
+
+    def test_a_test_after_the_result_does_not_count(self):
+        self.assertEqual(self.check(call("edit", 10, 11, wrote=True), call("pytest", 120, 130, failed=False)), "none ran")
+
+
+LINES = ("alpha = compute(1)", "beta = compute(2)", "gamma = compute(3)", "delta = compute(4)")
+
+
+def wrote(seconds, path, added=(), removed=(), task="t"):
+    """A call that wrote a file, naming the lines it added and removed by their fingerprints."""
+    events = call(f"edit{seconds}", seconds, seconds + 1, task=task, wrote=True)
+    events[1].update(files=[path], added={path: [heldup.fingerprint(line) for line in added]}, removed={path: [heldup.fingerprint(line) for line in removed]})
+    return events
+
+
+class TestLines(unittest.TestCase):
+    def again(self, *later, first=None):
+        events = [*(first or wrote(10, "app.py", LINES[:3])), result(), *(event for one in later for event in one)]
+        return next(atkit.held_up(events))
+
+    def test_a_line_is_followed_by_its_text_and_not_its_indentation(self):
+        self.assertEqual(heldup.fingerprint("    alpha = compute(1)"), heldup.fingerprint("alpha = compute(1)\n"))
+        self.assertNotEqual(heldup.fingerprint("alpha = compute(1)"), heldup.fingerprint("alpha = compute(2)"))
+        self.assertEqual([heldup.fingerprint(short) for short in ("}", "    else:", "")], [None, None, None])
+        self.assertEqual(len(heldup.prints("alpha = compute(1)\n}\n  alpha = compute(1)\n")), 1)
+
+    def test_other_parts_of_the_file_changing_later_leave_the_result_alone(self):
+        self.assertEqual(self.again(wrote(200, "app.py", ["something else entirely"])).signals["again"], "left alone")
+        self.assertEqual(self.again().signals["again"], "left alone")
+
+    def test_a_third_of_its_lines_gone_later_makes_it_rewritten(self):
+        one = self.again(wrote(200, "app.py", ["a better alpha line"], LINES[:1]))
+        self.assertEqual((one.signals["again"], one.label), ("rewritten", "did not hold up"))
+        # One line of four is under a third.
+        four = self.again(wrote(200, "app.py", [], LINES[:1]), first=wrote(10, "app.py", LINES))
+        self.assertEqual(four.signals["again"], "left alone")
+        # The same lines in another file are not this result's lines.
+        self.assertEqual(self.again(wrote(200, "other.py", [], LINES[:3])).signals["again"], "left alone")
+
+    def test_a_line_taken_out_and_put_back_is_still_there(self):
+        self.assertEqual(self.again(wrote(200, "app.py", [], LINES[:2]), wrote(300, "app.py", LINES[:2])).signals["again"], "left alone")
+
+    def test_a_line_taken_out_before_the_result_is_not_the_result_s(self):
+        first = [*wrote(10, "app.py", LINES[:2]), *wrote(20, "app.py", [], LINES[1:2])]
+        # Only the first line is the result's. Taking the second out again later touches nothing of it.
+        self.assertEqual(self.again(wrote(200, "app.py", [], LINES[1:2]), first=first).signals["again"], "left alone")
+        self.assertEqual(self.again(wrote(200, "app.py", [], LINES[:1]), first=first).signals["again"], "rewritten")
+
+
+class TestFollowUp(unittest.TestCase):
+    def test_follow_up(self):
+        self.assertEqual(heldup.follow_up([message(0)], result()), "none")
+        self.assertEqual(heldup.follow_up([message(0), message(200)], result()), "came")
+        self.assertEqual(heldup.follow_up([], result()), "not known")
+
+
+class TestRepository(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.repo = Path(folder.name)
+        self.git("init", "--quiet", "--initial-branch=main")
+        self.commit("base", {"app.py": "def add(a, b):\n    return a + b\n", "tests/test_app.py": "def test_add():\n    assert add(1, 2) == 3\n    assert add(0, 0) == 0\n",
+                             "tests/test_smoke.py": "def test_smoke():\n    add(1, 1)\n"}, date="2025-12-01T00:00:00+00:00")
+
+    def git(self, *arguments, date=None):
+        dated = {**os.environ, "GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date} if date else None
+        done = subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *arguments],
+                              capture_output=True, text=True, check=True, env=dated)
+        return done.stdout.strip()
+
+    def commit(self, subject, files, remove=(), date=None):
+        for name, text in files.items():
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text(text)
+        for name in remove:
+            (self.repo / name).unlink()
+        self.git("add", "--all")
+        self.git("commit", "--quiet", "--message", subject, date=date)
+        return self.git("rev-parse", "HEAD")
+
+    def work(self, subject, files, remove=()):
+        """A commit on a branch of its own, off the main branch."""
+        self.git("checkout", "--quiet", "-b", subject.replace(" ", "-"), "main")
+        name = self.commit(subject, files, remove)
+        self.git("checkout", "--quiet", "main")
+        return name
+
+    def test_a_merged_commit_with_its_tests_kept(self):
+        name = self.work("add sub", {"app.py": "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a - b\n",
+                                     "tests/test_app.py": "def test_add():\n    assert add(1, 2) == 3\n    assert add(0, 0) == 0\n\n\ndef test_sub():\n    assert sub(3, 1) == 2\n"})
+        self.assertEqual(heldup.kept(self.repo, name, "main"), "not merged yet")
+        self.git("merge", "--quiet", "--ff-only", "add-sub")
+        self.assertEqual(heldup.kept(self.repo, name, "main"), "merged as it was")
+        self.assertEqual(heldup.tests(self.repo, name), "kept")
+
+    def test_a_rebased_copy_counts_as_merged(self):
+        name = self.work("add doc", {"app.py": "def add(a, b):\n    \"\"\"Add.\"\"\"\n    return a + b\n"})
+        self.commit("other work on main", {"notes.txt": "x\n"})
+        self.git("cherry-pick", name)
+        self.assertNotEqual(self.git("rev-parse", "HEAD"), name)
+        self.assertEqual(heldup.kept(self.repo, name, "main"), "merged as it was")
+
+    def test_a_reverted_commit(self):
+        name = self.work("add doc", {"app.py": "def add(a, b):\n    \"\"\"Add.\"\"\"\n    return a + b\n"})
+        self.git("merge", "--quiet", "--ff-only", "add-doc")
+        self.git("revert", "--no-edit", name)
+        self.assertEqual(heldup.kept(self.repo, name, "main"), "reverted")
+
+    def test_weakened_tests(self):
+        fewer = self.work("drop an assert", {"tests/test_app.py": "def test_add():\n    assert add(1, 2) == 3\n"})
+        skipped = self.work("skip a test", {"tests/test_app.py": "import pytest\n\n\n@pytest.mark.skip\ndef test_add():\n    assert add(1, 2) == 3\n    assert add(0, 0) == 0\n"})
+        # This file has no line an assertion pattern finds, so only its deletion says the tests were weakened.
+        deleted = self.work("delete a test file", {}, remove=["tests/test_smoke.py"])
+        for name in (fewer, skipped, deleted):
+            self.assertEqual(heldup.tests(self.repo, name), "weakened")
+
+    def test_the_repository_s_own_default_branch_is_used(self):
+        name = self.work("add doc", {"app.py": "def add(a, b):\n    \"\"\"Add.\"\"\"\n    return a + b\n"})
+        self.git("merge", "--quiet", "--ff-only", "add-doc")
+        self.assertEqual(heldup.kept(self.repo, name), "merged as it was")  # a local main
+        clone = tempfile.TemporaryDirectory()
+        self.addCleanup(clone.cleanup)
+        subprocess.run(["git", "clone", "--quiet", str(self.repo), clone.name], check=True, capture_output=True)
+        subprocess.run(["git", "-C", clone.name, "branch", "--quiet", "-m", "main", "work"], check=True, capture_output=True)
+        self.assertEqual(heldup.default_branch(clone.name), "origin/main")  # where a merged pull request lands
+        self.assertEqual(heldup.kept(clone.name, name), "merged as it was")
+        self.git("branch", "--quiet", "-m", "main", "trunk")
+        heldup.default_branch.cache_clear()
+        self.assertEqual(heldup.kept(self.repo, name), "not known")  # no main, no master and no remote
+
+    def uncommitted(self, *files, later=()):
+        """A task that edits these files, passes its tests and ends at second 100 with no commit; `later` writes follow."""
+        edit = call("edit", 10, 11, wrote=True)
+        edit[1]["files"] = list(files)
+        events = [message(0), *edit, *call("pytest", 20, 30, failed=False), result()]
+        for number, name in enumerate(later):
+            again = call(f"edit{number}", 200 + number, 201 + number, wrote=True)
+            again[1]["files"] = [name]
+            events += again
+        return events
+
+    def test_an_uncommitted_result_is_tied_to_the_first_later_commit_of_its_files(self):
+        app = "def add(a, b):\n    return a + b  # %s\n"
+        self.commit("before the result", {"app.py": app % 0}, date="2025-12-31T00:00:00+00:00")
+        first = self.commit("the person commits it", {"app.py": app % 1}, date="2026-01-01T01:00:00+00:00")
+        self.commit("more work", {"app.py": app % 2}, date="2026-01-02T00:00:00+00:00")
+        (one,) = atkit.held_up(self.uncommitted("app.py"), repo=self.repo)
+        self.assertEqual((one.commit, one.found, one.signals["again"]), (first, True, "left alone"))
+        self.assertEqual((one.label, one.signals), ("held up", GOOD))
+        # A path given in full is found too, and one outside the repository ties nothing.
+        self.assertEqual(next(atkit.held_up(self.uncommitted(str(self.repo / "app.py")), repo=self.repo)).commit, first)
+        (outside,) = atkit.held_up(self.uncommitted("/elsewhere/app.py"), repo=self.repo)
+        self.assertEqual((outside.commit, outside.found), (None, False))
+        # A file outside the repository must not stop the search for the ones inside it.
+        self.assertEqual(next(atkit.held_up(self.uncommitted("/elsewhere/app.py", "app.py"), repo=self.repo)).commit, first)
+
+    def test_a_result_owns_only_the_files_written_since_the_result_before_it(self):
+        first = self.commit("the person commits it", {"app.py": "def add(a, b):\n    return b + a\n"}, date="2026-01-01T01:00:00+00:00")
+        notes = call("note", 200, 201, wrote=True)
+        notes[1]["files"] = ["notes.txt"]
+        one, two = atkit.held_up([*self.uncommitted("app.py"), *notes, result(300)], repo=self.repo)
+        self.assertEqual((one.commit, one.signals["again"]), (first, "left alone"))
+        # The second result wrote notes.txt alone, which no commit touches: the commit of app.py is not its commit.
+        self.assertEqual((two.commit, two.found, two.signals["again"]), (None, False, "left alone"))
+
+    def named(self, *lines):
+        """The task of `uncommitted`, with its edit of app.py naming these lines as the ones it added."""
+        events = self.uncommitted("app.py")
+        events[2]["added"] = {"app.py": [heldup.fingerprint(line) for line in lines]}
+        return events
+
+    def test_a_found_commit_that_lost_the_agent_s_lines_is_reworked(self):
+        self.commit("the person commits it as it was", {"app.py": "\n".join(LINES[:3]) + "\n"}, date="2026-01-01T01:00:00+00:00")
+        (kept,) = atkit.held_up(self.named(*LINES[:3]), repo=self.repo)
+        self.assertEqual((kept.found, kept.signals["kept"], kept.label), (True, "merged as it was", "held up"))
+
+    def test_a_found_commit_where_the_person_changed_the_lines(self):
+        self.commit("the person rewrites two lines first", {"app.py": LINES[0] + "\nmy own beta line\nmy own gamma line\n"}, date="2026-01-01T01:00:00+00:00")
+        (one,) = atkit.held_up(self.named(*LINES[:3]), repo=self.repo)
+        self.assertEqual((one.found, one.signals["kept"], one.label), (True, "reworked", "did not hold up"))
+
+    def test_a_later_commit_that_holds_none_of_the_lines_is_not_the_result_s_commit(self):
+        # Another commit can touch the same file without holding the work: one from elsewhere, or one that drops the file.
+        self.commit("someone else's change to the file", {"app.py": "nothing of the agent's here\n"}, date="2026-01-01T00:30:00+00:00")
+        (alone,) = atkit.held_up(self.named(*LINES[:3]), repo=self.repo)
+        self.assertEqual((alone.commit, alone.found, alone.signals["kept"]), (None, False, "not known"))
+        mine = self.commit("the person commits the agent's work", {"app.py": "\n".join(LINES[:3]) + "\n"}, date="2026-01-01T01:00:00+00:00")
+        (tied,) = atkit.held_up(self.named(*LINES[:3]), repo=self.repo)
+        self.assertEqual((tied.commit, tied.found, tied.label), (mine, True, "held up"))
+
+    def test_a_found_commit_that_deleted_the_file_holds_none_of_its_lines(self):
+        self.commit("the person throws the file away", {}, remove=["app.py"], date="2026-01-01T01:00:00+00:00")
+        (one,) = atkit.held_up(self.named(*LINES[:3]), repo=self.repo)
+        self.assertEqual((one.found, one.signals["kept"]), (False, "not known"))
+
+    def test_exactly_a_third_gone_is_reworked_and_just_under_is_not(self):
+        self.commit("one line of three changed", {"app.py": "\n".join(LINES[:2]) + "\nmy own gamma line\n"}, date="2026-01-01T01:00:00+00:00")
+        self.assertEqual(next(atkit.held_up(self.named(*LINES[:3]), repo=self.repo)).signals["kept"], "reworked")
+        self.assertEqual(next(atkit.held_up(self.named(*LINES), repo=self.repo)).signals["kept"], "reworked")  # two of four
+        self.assertEqual(next(atkit.held_up(self.named(*LINES[:2]), repo=self.repo)).signals["kept"], "merged as it was")  # none of two
+
+    def test_a_squash_merge_is_found_by_its_lines(self):
+        name = self.work("four lines", {"app.py": "\n".join(LINES) + "\n"})
+        self.assertEqual(heldup.kept(self.repo, name), "not merged yet")
+        self.commit("squashed with another change", {"app.py": "\n".join(LINES) + "\n", "notes.txt": "x\n"})
+        self.assertEqual(heldup.kept(self.repo, name), "merged as it was")
+        self.commit("half of it rewritten", {"app.py": "\n".join(LINES[:2]) + "\nsomething else here\nand another line\n"})
+        self.assertEqual(heldup.kept(self.repo, name), "reworked")
+
+    def test_a_commit_long_after_the_result_is_not_its_commit(self):
+        self.commit("a month later", {"app.py": "def add(a, b):\n    return b + a\n"}, date="2026-02-01T00:00:00+00:00")
+        (one,) = atkit.held_up(self.uncommitted("app.py"), repo=self.repo)
+        self.assertEqual((one.commit, one.found, one.label), (None, False, "not clear"))
+
+    def test_a_result_whose_files_were_changed_again_is_flagged_and_not_tied(self):
+        self.commit("the later state", {"app.py": "def add(a, b):\n    return b + a\n"}, date="2026-01-01T01:00:00+00:00")
+        (again,) = atkit.held_up(self.uncommitted("app.py", later=["app.py"]), repo=self.repo)
+        self.assertEqual((again.signals["again"], again.commit, again.found, again.label), ("changed again", None, False, "not clear"))
+        (other,) = atkit.held_up(self.uncommitted("app.py", later=["notes.txt"]), repo=self.repo)
+        self.assertEqual((other.signals["again"], other.found), ("left alone", True))
+        # With no call naming its files, nothing can be said about them.
+        self.assertEqual(next(atkit.held_up([message(0), *call("edit", 10, 11, wrote=True), result()], repo=self.repo)).signals["again"], "not known")
+
+    def beside(self):
+        """A folder that lies in no repository, as an agent's notes and scratch files do."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        return Path(folder.name)
+
+    def test_a_note_written_beside_the_work_is_not_the_work(self):
+        code, note = str(self.repo / "app.py"), str(self.beside() / "gone" / "notes.md")
+        events = [*wrote(10, code, LINES[:3]), *call("pytest", 20, 30, failed=False), *wrote(40, note, ["a note about the work", "and one more line of it"]), result()]
+        (one,) = atkit.held_up(events, repo=self.repo)
+        # The note came after the test and cannot undo it, and it is not among the result's files.
+        self.assertEqual((one.signals["check"], one.files), ("passed", (code,)))
+        # Its lines are not followed: the note rewritten later is no sign that the work was.
+        rewrote_note = [*events, *wrote(200, note, removed=["a note about the work", "and one more line of it"])]
+        self.assertEqual(next(atkit.held_up(rewrote_note, repo=self.repo)).signals["again"], "left alone")
+        # And a long note does not hide that the code was rewritten.
+        long_note = [*wrote(5, note, [f"line {number} of a long note" for number in range(20)]), *events, *wrote(200, code, removed=LINES[:2])]
+        self.assertEqual(next(atkit.held_up(long_note, repo=self.repo)).signals["again"], "rewritten")
+        # A call that wrote the code and a note in one go wrote the work, and so did one that names no file at all.
+        both = wrote(40, code)
+        both[1]["files"] = [note, code]
+        for last in (both, call("edit", 40, 41, wrote=True)):
+            self.assertEqual(next(atkit.held_up([*events[:4], *last, result()], repo=self.repo)).signals["check"], "none ran")
+        # The files tell the repository by themselves, with none named.
+        self.assertEqual(next(atkit.held_up(events)).signals["check"], "passed")
+        # Where no file lies in a repository there is no telling a note from the work, so every write counts.
+        plain = self.beside()
+        nowhere = [*wrote(10, str(plain / "app.py"), LINES[:3]), *call("pytest", 20, 30, failed=False), *wrote(40, str(plain / "notes.md"), ["a note about the work"]), result(implied=True)]
+        (unknown,) = atkit.held_up(nowhere)
+        self.assertEqual((unknown.signals["check"], unknown.repo, len(unknown.files)), ("none ran", None, 2))
+
+    def test_a_file_in_another_repository_is_work_and_a_result_of_notes_alone_names_no_file(self):
+        other = self.beside()
+        subprocess.run(["git", "-C", str(other), "init", "--quiet"], check=True)
+        elsewhere = [*wrote(10, str(self.repo / "app.py"), LINES[:3]), *call("pytest", 20, 30, failed=False), *wrote(40, str(other / "lib.py"), LINES[3:]), result()]
+        self.assertEqual(next(atkit.held_up(elsewhere, repo=self.repo)).signals["check"], "none ran")
+        note = str(self.beside() / "notes.md")
+        alone = next(atkit.held_up([*wrote(10, note, LINES[:3]), result(), *wrote(200, note, removed=LINES[:3])], repo=self.repo))
+        self.assertEqual((alone.files, alone.signals["again"], alone.label), ((), "not known", "not clear"))
+        # A path from the repository's root lies in it, and a folder that is gone is looked for by what is left of it.
+        self.assertEqual([heldup.is_work(path) for path in ("app.py", str(self.repo / "gone" / "deep" / "app.py"), note, str(other / "lib.py"))], [True, True, False, True])
+        # A path from the root belongs to the result's repository, whatever the folder the report is run in ignores.
+        self.assertTrue(heldup.is_work("build/app.py"))
+
+    def ignoring(self, *patterns):
+        (self.repo / ".gitignore").write_text("".join(pattern + "\n" for pattern in patterns))
+        self.git("add", ".gitignore")
+        self.git("commit", "--quiet", "--message", "ignore")
+
+    def test_a_file_its_repository_ignores_is_a_note(self):
+        self.commit("a log that is kept all the same", {"kept.log": "one line of the log\n"})
+        self.ignoring(".notes/", "*.log")
+        code, note = str(self.repo / "app.py"), str(self.repo / ".notes" / "plan.md")
+        events = [*wrote(10, code, LINES[:3]), *call("pytest", 20, 30, failed=False), *wrote(40, note, ["a note about the work", "and one more line of it"]), result()]
+        (one,) = atkit.held_up(events, repo=self.repo)
+        self.assertEqual((one.signals["check"], one.files), ("passed", (code,)))
+        rewrote_note = [*events, *wrote(200, note, removed=["a note about the work", "and one more line of it"])]
+        self.assertEqual(next(atkit.held_up(rewrote_note, repo=self.repo)).signals["again"], "left alone")
+        self.assertEqual(list(atkit.held_up([*wrote(10, note, LINES), result(implied=True)], repo=self.repo)), [])
+        # A file git tracks is work whatever pattern it matches, and so is a new file no pattern matches.
+        root = heldup.toplevel(str(self.repo))
+        self.assertEqual([heldup.home(str(self.repo / name)) for name in ("kept.log", "new.py", "other.log", ".notes/deep/plan.md")], [root, root, None, None])
+
+    def test_a_result_s_repository_is_where_its_files_lie(self):
+        # A second checkout in a folder the first one ignores, as an agent's own worktrees are kept. The session was
+        # asked in the first, and worked in the second.
+        self.ignoring(".trees/")
+        tree = self.repo / ".trees" / "w"
+        self.git("worktree", "add", "--quiet", "-b", "w", str(tree))
+        (tree / "app.py").write_text("def add(a, b):\n    return a + b\n" + "".join(line + "\n" for line in LINES))
+        subprocess.run(["git", "-C", str(tree), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "--all", "--message", "the work"],
+                       check=True, env={**os.environ, "GIT_AUTHOR_DATE": "2026-01-01T01:00:00+00:00", "GIT_COMMITTER_DATE": "2026-01-01T01:00:00+00:00"})
+        work = self.git("rev-parse", "w")
+        events = [*wrote(10, str(tree / "app.py"), LINES), *call("pytest", 20, 30, failed=False), result(repo=str(self.repo))]
+        (one,) = atkit.held_up(events)
+        self.assertEqual((Path(one.repo).resolve(), one.commit, one.found, one.signals["kept"]), (tree.resolve(), work, True, "not merged yet"))
+        self.git("merge", "--quiet", "--ff-only", "w")
+        self.assertEqual(next(atkit.held_up(events)).label, "held up")
+        # Most of the lines decide, the folder it was asked in wins a tie, and a note has no say.
+        other = self.beside()
+        subprocess.run(["git", "-C", str(other), "init", "--quiet"], check=True)
+        here, there, note = str(self.repo / "app.py"), str(other / "lib.py"), str(self.beside() / "notes.md")
+
+        def where(*writes, asked=self.repo):
+            return Path(next(atkit.held_up([*(event for one in writes for event in one), result(repo=str(asked))])).repo).resolve()
+
+        self.assertEqual(where(wrote(10, here, LINES[:1]), wrote(11, there, LINES[1:]), wrote(12, note, LINES)), other.resolve())
+        self.assertEqual(where(wrote(10, here, LINES[:2]), wrote(11, there, LINES[2:]), wrote(12, note, LINES)), self.repo.resolve())
+        self.assertEqual(where(wrote(10, there, LINES[:2]), wrote(11, here, LINES[2:])), self.repo.resolve())
+        self.assertEqual(where(wrote(10, there, LINES[:2]), wrote(11, here, LINES[2:]), asked=other), other.resolve())
+        self.assertEqual(where(wrote(10, here), wrote(11, there), wrote(12, str(other / "more.py"))), other.resolve())
+
+    def test_a_result_implied_by_notes_alone_is_none(self):
+        note, code = str(self.beside() / "notes.md"), str(self.repo / "app.py")
+
+        def results(*events, repo=True):
+            return [(one.at, one.files) for one in atkit.held_up([event for one in events for event in (one if isinstance(one, list) else [one])], repo=self.repo if repo else None)]
+
+        # The agent claimed nothing: its turn ended after a note changed, and a note is no work on a repository.
+        self.assertEqual(results(wrote(10, note, LINES), result(implied=True)), [])
+        # The work after it is still a result, with its own files alone.
+        self.assertEqual(results(wrote(10, note, LINES), result(implied=True), wrote(150, code, LINES), wrote(160, note), result(200, implied=True)), [(at(200), (code,))])
+        # A claim the agent made itself stays a result, whatever it wrote.
+        self.assertEqual(results(wrote(10, note, LINES), result()), [(at(100), ())])
+        # Where no call names its files there is nothing to tell notes by, nor where no repository is known.
+        self.assertEqual(results(call("edit", 10, 11, wrote=True), result(implied=True)), [(at(100), ())])
+        self.assertEqual(results(wrote(10, note, LINES), result(implied=True), repo=False), [(at(100), (note,))])
+        # Lines named without their files are enough to know the work by.
+        lines_alone = wrote(10, "app.py", LINES)
+        del lines_alone[1]["files"]
+        self.assertEqual(results(lines_alone, result(implied=True)), [(at(100), ("app.py",))])
+        note_lines_alone = wrote(10, note, LINES)
+        del note_lines_alone[1]["files"]
+        self.assertEqual(results(note_lines_alone, result(implied=True)), [])
+        # And files named without their lines.
+        self.assertEqual(results(wrote(10, code), result(implied=True)), [(at(100), (code,))])
+
+    def test_a_commit_the_repository_does_not_have(self):
+        self.assertEqual(heldup.kept(self.repo, "0" * 40, "main"), "not known")
+        self.assertEqual(heldup.tests(self.repo, "0" * 40), "not known")
+
+    def test_a_result_that_held_up_end_to_end(self):
+        name = self.work("add doc", {"app.py": "def add(a, b):\n    \"\"\"Add.\"\"\"\n    return a + b\n"})
+        self.git("merge", "--quiet", "--ff-only", "add-doc")
+        events = [message(0), *call("edit", 10, 11, wrote=True), *call("pytest", 20, 30, failed=False), result(commit=name)]
+        (one,) = atkit.held_up(events, repo=self.repo)
+        # No call here names its files, so the rule falls back on whether the person wrote again.
+        self.assertEqual((one.label, one.signals), ("held up", {**GOOD, "again": "not known"}))
+        self.assertEqual(next(atkit.held_up([*events, message(200)], repo=self.repo)).label, "not clear")
+        # Without the repository the same result cannot be called held up.
+        self.assertEqual(next(atkit.held_up(events)).label, "not clear")
+        # A result may name its own repository, as a reader of an agent's logs does.
+        own = [*events[:-1], result(commit=name, repo=str(self.repo))]
+        self.assertEqual(next(atkit.held_up(own)).label, "held up")
+        # A result knows where it was made and what it wrote, for the person who labels it by hand.
+        lines_alone = wrote(5, "lib/util.py", LINES)
+        del lines_alone[1]["files"]  # a harness may name a call's lines and leave its files out
+        named = next(atkit.held_up([*lines_alone, *wrote(6, "app.py"), *events], repo=self.repo / "tests"))
+        self.assertEqual((Path(named.repo).resolve(), named.files), (self.repo.resolve(), ("app.py", "lib/util.py")))
+        self.assertEqual((one.files, next(atkit.held_up(events)).repo), ((), None))
+
+
+class TestCalls(unittest.TestCase):
+    def test_runs_failures_and_seconds_by_name(self):
+        ended = lambda one, **more: [one[0], {**one[1], **more}]
+        events = [*call("pytest", 0, 10, failed=False), *call("pytest", 20, 50, failed=True), *ended(call("rg", 60, 61, failed=True), exit=1),
+                  call("mvn", 70, 80)[0],  # never ended, so it is not a run
+                  *call("edit", 0, 5, task="u", failed=False)]
+        table = atkit.calls(events)
+        self.assertEqual(list(table)[0], ("command", "pytest"))  # the most runs first
+        self.assertEqual(table[("command", "pytest")], {"runs": 2, "failed": 1, "nothing": 0, "seconds": 40.0})
+        # A search that found nothing is counted on its own and not as a failure.
+        self.assertEqual(table[("command", "rg")], {"runs": 1, "failed": 0, "nothing": 1, "seconds": 1.0})
+        self.assertNotIn(("command", "mvn"), table)
+        self.assertEqual(table[("command", "edit")]["runs"], 1)
+
+
+class TestStream(unittest.TestCase):
+    def test_results_come_one_task_at_a_time(self):
+        def source():
+            yield from (message(0, task="a"), result(task="a"), message(0, task="b"))
+            raise AssertionError("read further than the first task needed")
+
+        self.assertEqual(next(atkit.held_up(source())).task, "a")
+
+    def test_a_task_that_comes_back_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "the events of task 'a' do not come together"):
+            list(atkit.held_up([message(0, task="a"), message(0, task="b"), result(task="a")]))
+
+
+class TestRead(unittest.TestCase):
+    def folder(self, files):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name, lines in files.items():
+            (Path(folder.name) / name).write_text("\n".join(lines) + "\n")
+        return folder.name
+
+    def write(self, *lines):
+        return self.folder({"t.jsonl": lines})
+
+    def test_events_come_back_in_order_with_their_times(self):
+        events = list(atkit.read(self.write('{"format": "atkit", "version": 1}',
+                                            '{"kind": "result", "task": "t", "turn": 1, "at": "2026-01-01T00:01:40Z", "ready": true}',
+                                            '{"kind": "message", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "mode": "start"}')))
+        self.assertEqual([event["kind"] for event in events], ["message", "result"])
+        self.assertEqual(events[1]["at"], at(100))
+
+    def test_what_is_not_an_event_is_named_by_file_and_line(self):
+        header = '{"format": "atkit", "version": 1}'
+        for lines, said in (((header, "not json"), "t.jsonl:2: not JSON"),
+                            (('{"kind": "result"}',), "t.jsonl:1: the first line must be"),
+                            ((header, '{"kind": "result", "task": "t", "turn": 1}'), "t.jsonl:2: missing at"),
+                            ((header, '{"kind": 7, "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z"}'), "kind is not a name"),
+                            ((header, '{"kind": "result", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00"}'), "no time zone"),
+                            ((header, '{"kind": "call_start", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "name": "pytest"}'), "a call needs an id"),
+                            ((header, '{"kind": "call_end", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "id": "c", "files": "app.py"}'), "files is not a list of paths"),
+                            ((header, '{"kind": "call_end", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "id": "c", "added": ["3fa9c1d2aa"]}'), "added is not a table of line fingerprints by file"),
+                            # A commit is passed to git, so a value git could read as an option must never get that far.
+                            ((header, '{"kind": "result", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "ready": true, "commit": "--output=/tmp/x"}'), "commit is not a commit's name")):
+            with self.assertRaisesRegex(ValueError, said):
+                list(atkit.read(self.write(*lines)))
+
+    def test_a_kind_of_the_harness_s_own_passes_through_and_is_counted(self):
+        folder = self.write('{"format": "atkit", "version": 1}',
+                            '{"kind": "compaction", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "tokens": 9000}',
+                            '{"kind": "result", "task": "t", "turn": 1, "at": "2026-01-01T00:01:40Z", "ready": true}')
+        events = list(atkit.read(folder))
+        self.assertEqual((events[0]["kind"], events[0]["tokens"]), ("compaction", 9000))
+        self.assertEqual(len(list(atkit.held_up(events))), 1)
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            cli.main(["report", folder])
+        self.assertIn("Events of kinds AtKit does not read: compaction 1", printed.getvalue())
+
+    def test_files_are_read_one_at_a_time(self):
+        header, event = '{"format": "atkit", "version": 1}', '{"kind": "message", "task": "%s", "turn": 1, "at": "2026-01-01T00:00:00Z"}'
+        stream = atkit.read(self.folder({"a.jsonl": (header, event % "a"), "b.jsonl": (header, "not json")}))
+        self.assertEqual(next(stream)["task"], "a")  # the broken file has not been opened yet
+        with self.assertRaisesRegex(ValueError, "b.jsonl:2: not JSON"):
+            next(stream)
+
+    def test_a_file_holds_one_task_and_a_task_one_file(self):
+        header, event = '{"format": "atkit", "version": 1}', '{"kind": "message", "task": "%s", "turn": 1, "at": "2026-01-01T00:00:00Z"}'
+        with self.assertRaisesRegex(ValueError, "t.jsonl:3: a file holds one task, and this one holds 'a' and 'b'"):
+            list(atkit.read(self.write(header, event % "a", event % "b")))
+        with self.assertRaisesRegex(ValueError, "b.jsonl: task 'a' is in another file too"):
+            list(atkit.read(self.folder({"a.jsonl": (header, event % "a"), "b.jsonl": (header, event % "a")})))
+
+    def test_a_folder_that_is_not_there(self):
+        with self.assertRaisesRegex(ValueError, "is not a folder"):
+            atkit.read("/no/such/folder")
+
+
+class TestShare(unittest.TestCase):
+    def results(self, *labels):
+        return [atkit.Result(f"t{number}", 1, at(0), None, {}, one) for number, one in enumerate(labels)]
+
+    def test_the_share_leaves_out_what_is_not_clear(self):
+        value, low, high = atkit.share(self.results("held up", "held up", "held up", "did not hold up", "not clear"))
+        self.assertEqual(value, 75)
+        self.assertTrue(0 <= low <= value <= high <= 100)
+        self.assertEqual(atkit.share(self.results("held up", "held up", "held up", "did not hold up", "not clear")), (value, low, high))
+
+    def test_too_few_tasks_give_no_range(self):
+        self.assertEqual(atkit.share(self.results("held up", "did not hold up")), (50, None, None))
+
+    def test_results_that_all_ended_the_same_way_give_no_range(self):
+        # Drawn again, three failures can only give three failures: "0 to 0" would look known for sure.
+        self.assertEqual(atkit.share(self.results("did not hold up", "did not hold up", "did not hold up")), (0, None, None))
+        self.assertEqual(atkit.share(self.results("held up", "held up", "held up")), (100, None, None))
+
+    def test_nothing_decided_gives_no_share(self):
+        self.assertEqual(atkit.share(self.results("not clear")), (None, None, None))
+
+
+class TestLabels(unittest.TestCase):
+    def results(self, held, not_held, unclear=0):
+        names = ["held up"] * held + ["did not hold up"] * not_held + ["not clear"] * unclear
+        return [atkit.Result(f"t{number % 3}", number, at(number), None, {}, one) for number, one in enumerate(names)]
+
+    def test_the_sample_is_half_and_half_and_the_same_every_time(self):
+        results = self.results(20, 20, 10)
+        drawn = [one.label for one in atkit.sample(results, 10)]
+        self.assertEqual((drawn.count("held up"), drawn.count("did not hold up")), (5, 5))
+        # A mixed order: where a result stands in the sample must not give AtKit's label away.
+        self.assertNotIn(drawn, (sorted(drawn), sorted(drawn, reverse=True)))
+        self.assertEqual(atkit.sample(results, 10), atkit.sample(results[::-1], 10))
+        # Another seed draws other results, and not the same ones in another order.
+        self.assertNotEqual({one.key for one in atkit.sample(results, 10)}, {one.key for one in atkit.sample(results, 10, seed=2)})
+        self.assertEqual(len({one.key for one in atkit.sample(results, 10)}), 10)
+        self.assertEqual(len(atkit.sample(self.results(40, 40))), 30)
+
+    def test_a_side_with_too_few_is_made_up_from_the_other(self):
+        drawn = [one.label for one in atkit.sample(self.results(2, 20, 10), 10)]
+        self.assertEqual((drawn.count("held up"), drawn.count("did not hold up")), (2, 8))
+        self.assertEqual(len(atkit.sample(self.results(2, 3, 10), 10)), 5)
+        self.assertEqual(atkit.sample(self.results(0, 0, 10), 10), [])
+
+    def test_a_result_s_key_is_its_task_and_its_time(self):
+        # Two tasks can end a result at the same moment, and one task ends many: a label is kept under both.
+        same_moment = [atkit.Result(task, 1, at(0), None, {}, "held up") for task in ("a", "b")] + [atkit.Result("a", 2, at(1), None, {}, "held up")]
+        self.assertEqual(len({one.key for one in same_moment}), 3)
+        # What AtKit makes of a result can change with its rules, and the key must not.
+        self.assertEqual(same_moment[0].key, atkit.Result("a", 1, at(0), "4f2a9c1", GOOD, "did not hold up", found=True).key)
+
+    def test_agreement_counts_the_results_both_decided(self):
+        results = self.results(3, 3, 1)
+        given = dict(zip((one.key for one in results), ["held up", "held up", "did not hold up", "did not hold up", "did not hold up", "not clear", "held up"]))
+        given["t9|gone"] = "held up"
+        value, low, high, pairs = atkit.agreement(results, given)
+        # Five results were decided by both, in three tasks, and the two agree on four of them.
+        self.assertEqual(value, 80)
+        self.assertTrue(0 <= low <= value <= high <= 100)
+        self.assertEqual(dict(pairs), {("held up", "held up"): 2, ("held up", "did not hold up"): 1, ("did not hold up", "did not hold up"): 2,
+                                       ("did not hold up", "not clear"): 1, ("not clear", "held up"): 1, ("gone", "held up"): 1})
+        # The range is drawn by task: the same answers in one task give none.
+        one_task = [atkit.Result("t", one.turn, one.at, None, {}, one.label) for one in results]
+        self.assertEqual(atkit.agreement(one_task, {one.key: given[other.key] for one, other in zip(one_task, results)})[:3], (80, None, None))
+
+    def test_agreement_without_a_result_both_decided_and_with_a_wrong_label(self):
+        results = self.results(1, 1, 1)
+        self.assertEqual(atkit.agreement(results, {})[:3], (None, None, None))
+        self.assertEqual(atkit.agreement(results, {results[0].key: "not clear", results[2].key: "held up"})[:3], (None, None, None))
+        with self.assertRaisesRegex(ValueError, "'fine' is not a label"):
+            atkit.agreement(results, {results[0].key: "fine"})
+
+
+def stamp(seconds):
+    return at(seconds).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def prompt(seconds, **more):
+    return {"type": "user", "timestamp": stamp(seconds), "cwd": "/no/such/repo", "message": {"role": "user", "content": "please"}, **more}
+
+
+def use(seconds, identity, name, message=None, **inputs):
+    return {"type": "assistant", "timestamp": stamp(seconds), "cwd": "/no/such/repo",
+            "message": {"id": message or f"m-{identity}", "model": "model-a", "stop_reason": "tool_use", "usage": {"input_tokens": 10, "cache_read_input_tokens": 5, "output_tokens": 2},
+                        "content": [{"type": "tool_use", "id": identity, "name": name, "input": inputs}]}}
+
+
+def back(seconds, identity, error=False, **outcome):
+    return {"type": "user", "timestamp": stamp(seconds), "cwd": "/no/such/repo", "toolUseResult": outcome,
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": identity, "is_error": error, "content": "x"}]}}
+
+
+def done(seconds):
+    return {"type": "assistant", "timestamp": stamp(seconds), "cwd": "/no/such/repo",
+            "message": {"id": f"end-{seconds}", "model": "model-a", "stop_reason": "end_turn", "usage": {"input_tokens": 1, "output_tokens": 1}, "content": [{"type": "text", "text": "done"}]}}
+
+
+class TestClaudeCode(unittest.TestCase):
+    def sessions(self, **files):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        (Path(folder.name) / "project").mkdir()
+        for name, entries in files.items():
+            # Written as the agent writes them: compact, one object on a line.
+            (Path(folder.name) / "project" / f"{name}.jsonl").write_text("".join(json.dumps(entry, separators=(",", ":")) + "\n" for entry in entries))
+        return folder.name
+
+    def read(self, *entries):
+        return list(claude_code.read(self.sessions(s1=entries)))
+
+    WORK = (prompt(0), use(1, "a", "Edit", file_path="x"), back(2, "a"), use(3, "b", "Bash", command="cd /x && FOO=1 uv run python -m unittest"), back(4, "b"),
+            use(5, "c", "Bash", command="git commit -m x"), back(6, "c", stdout="[main 4f2a9c1] x\n 1 file changed"), done(7))
+
+    def test_a_turn_that_changed_files_and_ended_is_an_implied_result(self):
+        events = self.read(*self.WORK)
+        (one,) = atkit.held_up(events)
+        self.assertEqual((one.task, one.implied, one.commit, one.at), ("s1", True, "4f2a9c1", at(7)))
+        # The repository named by the session is not there, so its two signals are not known.
+        self.assertEqual(one.signals, {"check": "passed", "tests": "not known", "again": "left alone", "kept": "not known", "follow_up": "none"})
+        result = [event for event in events if event["kind"] == "result"][0]
+        self.assertEqual((result["repo"], result["implied"]), ("/no/such/repo", True))
+
+    def test_a_later_message_from_the_person_is_a_follow_up_and_a_notice_is_not(self):
+        notice = self.read(*self.WORK, prompt(20, promptSource="system"))
+        self.assertEqual(next(atkit.held_up(notice)).signals["follow_up"], "none")
+        self.assertEqual([event["started_by"] for event in notice if event["kind"] == "turn_start"], ["person", "automation"])
+        asked = self.read(*self.WORK, prompt(20, promptSource="sdk"))
+        self.assertEqual(next(atkit.held_up(asked)).signals["follow_up"], "came")
+
+    def test_no_result_without_a_change_or_without_the_turn_s_own_end(self):
+        nothing_changed = self.read(prompt(0), use(1, "a", "Read", file_path="x"), back(2, "a"), done(3))
+        cut_short = self.read(prompt(0), use(1, "a", "Edit", file_path="x"), back(2, "a"), prompt(9))
+        failed_edit = self.read(prompt(0), use(1, "a", "Edit", file_path="x"), back(2, "a", error=True), done(3))
+        # The edit of a turn that was cut short must not count for the next turn, which only read.
+        carried = self.read(prompt(0), use(1, "a", "Edit", file_path="x"), back(2, "a"), prompt(9), use(10, "b", "Read", file_path="x"), back(11, "b"), done(12))
+        for events in (nothing_changed, cut_short, failed_edit, carried):
+            self.assertEqual([event for event in events if event["kind"] == "result"], [])
+        # An edit that failed wrote nothing, so it names no file.
+        self.assertEqual([event.get("files") for event in failed_edit if event["kind"] == "call_end"], [None])
+
+    def test_a_writing_tool_names_its_file(self):
+        events = self.read(*self.WORK, prompt(20), use(21, "d", "Edit", file_path="x"), back(22, "d"), done(23))
+        self.assertEqual([event.get("files") for event in events if event["kind"] == "call_end"], [["x"], None, None, ["x"]])
+        # The first result's file was changed again in the next turn; the second one's was not.
+        self.assertEqual([one.signals["again"] for one in atkit.held_up(events)], ["changed again", "left alone"])
+
+    def test_an_edit_names_the_lines_it_added_and_removed(self):
+        patch = [{"oldStart": 1, "lines": [" a line of context", "-the old line of code", "+the new line of code", "+}"]}]
+        events = self.read(prompt(0), use(1, "a", "Edit", file_path="x"), back(2, "a", structuredPatch=patch),
+                           use(3, "b", "Write", file_path="y"), back(4, "b", structuredPatch=[], content="first line of the file\nsecond line of the file\n"),
+                           use(5, "c", "Edit", file_path="z"), back(6, "c", error=True, structuredPatch=patch))
+        ends = [event for event in events if event["kind"] == "call_end"]
+        self.assertEqual((ends[0]["added"], ends[0]["removed"]), ({"x": [heldup.fingerprint("the new line of code")]}, {"x": [heldup.fingerprint("the old line of code")]}))
+        # A file that was created has no patch: all of its lines were added.
+        self.assertEqual(ends[1]["added"], {"y": sorted(heldup.prints("first line of the file\nsecond line of the file"))})
+        self.assertNotIn("removed", ends[1])
+        self.assertNotIn("added", ends[2])  # the edit failed, so it wrote no line
+        # No text of the file is in the events, only fingerprints.
+        self.assertNotIn("line of code", json.dumps(events, default=str))
+
+    def test_a_commit_belongs_to_its_own_turn(self):
+        events = self.read(*self.WORK, prompt(20), use(21, "d", "Write", file_path="y"), back(22, "d"), done(23))
+        self.assertEqual([one.commit for one in atkit.held_up(events)], ["4f2a9c1", None])
+
+    PATCH = [{"lines": ["+alpha = compute(1)", "+beta = compute(2)", "+gamma = compute(3)"]}]
+    FIXED = [{"lines": ["-alpha = compute(1)", "-beta = compute(2)", "+alpha = compute(10)", "+beta = compute(20)"]}]
+    NOTICE = {"promptSource": "system", "origin": {"kind": "task-notification"}, "turnOrigin": "task_notification"}
+
+    def test_a_turn_the_harness_starts_goes_on_with_the_same_work(self):
+        # The agent stops to wait for a job in the background, the job's notice starts a turn, and the agent fixes what
+        # the job found. That is one piece of work, with one result where the agent last stopped, and not a first
+        # result that was then rewritten.
+        waited = (prompt(0), use(1, "a", "Edit", file_path="x"), back(2, "a", structuredPatch=self.PATCH), done(3),
+                  prompt(10, **self.NOTICE), use(11, "b", "Edit", file_path="x"), back(12, "b", structuredPatch=self.FIXED),
+                  use(13, "c", "Bash", command="git commit -m x"), back(14, "c", stdout="[main 4f2a9c1] x"), done(15))
+        for events in (self.read(*waited), self.read(*waited, prompt(20))):
+            (one,) = atkit.held_up(events)
+            self.assertEqual((one.at, one.turn, one.commit, one.signals["again"]), (at(15), 2, "4f2a9c1", "left alone"))
+        # The same fix asked for by the person is a result of its own, and the first one was rewritten.
+        asked = self.read(*waited[:4], prompt(10), *waited[5:])
+        self.assertEqual([(one.at, one.commit, one.signals["again"]) for one in atkit.held_up(asked)], [(at(3), None, "rewritten"), (at(15), "4f2a9c1", "left alone")])
+
+    def test_a_result_lies_where_the_agent_last_stopped_by_itself(self):
+        work = (prompt(0), use(1, "a", "Edit", file_path="x"), back(2, "a"), done(3))
+        # A reminder the agent does not answer leaves the result where it was: in the turn the agent ended, and in the
+        # folder it worked in, whatever the person's next message says of either.
+        (unanswered,) = [event for event in self.read(*work, prompt(10, **self.NOTICE), {**prompt(20), "cwd": "/another/place"}) if event["kind"] == "result"]
+        self.assertEqual((unanswered["at"], unanswered["turn"], unanswered["repo"]), (at(3), 1, "/no/such/repo"))
+        # An agent that was at work again when the person wrote had not called anything ready.
+        at_work = self.read(*work, prompt(10, **self.NOTICE), use(11, "b", "Read", file_path="x"), back(12, "b"), prompt(20))
+        self.assertEqual([event for event in at_work if event["kind"] == "result"], [])
+        # A notice alone changes nothing, and the work before it is not counted twice.
+        answered = self.read(*work, prompt(10, **self.NOTICE), done(11), prompt(20), done(21), prompt(30))
+        self.assertEqual([(event["at"], event["turn"]) for event in answered if event["kind"] == "result"], [(at(11), 2)])
+
+    def test_who_starts_a_turn(self):
+        for marks, person in (({}, True), ({"promptSource": "sdk"}, True), ({"promptSource": "sdk", "origin": {"kind": "human"}, "turnOrigin": "human"}, True),
+                              ({"promptSource": "system"}, False), (self.NOTICE, False), ({"promptSource": "sdk", "turnOrigin": "host_synthetic"}, False),
+                              ({"promptSource": "sdk", "turnOrigin": "auto_continuation"}, False), ({"turnOrigin": "human", "isCompactSummary": True}, False),
+                              ({"origin": {"kind": "peer"}, "turnOrigin": "human"}, False), ({"promptSource": "system", "origin": {"kind": "human"}}, True)):
+            self.assertEqual(claude_code.by_person(prompt(0, **marks)), person, marks)
+        events = self.read(prompt(0), prompt(1, promptSource="sdk", turnOrigin="host_synthetic"), prompt(2, turnOrigin="human", isCompactSummary=True))
+        self.assertEqual([(event["turn"], event["started_by"]) for event in events if event["kind"] == "turn_start"], [(1, "person"), (2, "automation"), (3, "automation")])
+        self.assertEqual(len([event for event in events if event["kind"] == "message"]), 1)
+        # A reminder is not what the person said next.
+        folder = self.sessions(s2=(prompt(0), done(1), prompt(2, promptSource="sdk", turnOrigin="host_synthetic"), done(3)))
+        self.assertEqual(claude_code.said("s2", 1, folder), ("please", "done", None, None))
+
+    def notice(self, seconds, call, status="completed", code=0, said="Run the tests", **marks):
+        """The line the harness writes when a command it ran in the background is over."""
+        summary = f'Background command "{said}" {status}' + (f" (exit code {code})" if code is not None else "")
+        words = f"<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>{call}</tool-use-id>\n<output-file>/tmp/b1</output-file>\n<status>{status}</status>\n<summary>{summary}</summary>\n</task-notification>"
+        return {**prompt(seconds, **(marks or self.NOTICE)), "message": {"role": "user", "content": words}}
+
+    def background(self, *after, asked=True, **outcome):
+        """A turn that edits a file, sends its tests to the background and stops to wait, with what comes after."""
+        return self.read(prompt(0), use(1, "a", "Edit", file_path="x"), back(2, "a"), use(3, "b", "Bash", command="pytest", **({"run_in_background": True} if asked else {})),
+                         back(4, "b", **(outcome or {"backgroundTaskId": "b1"})), done(5), *after)
+
+    def test_a_command_in_the_background_ends_where_its_notice_says_how_it_went(self):
+        passed = self.background(self.notice(10, "b"), done(11))
+        # The line that says the command started is not its end: counting it would call a test passed that had not run.
+        self.assertEqual([(event["at"], event["failed"], event["turn"]) for event in passed if event["kind"] == "call_end" and event["id"] == "b"], [(at(10), False, 2)])
+        (one,) = atkit.held_up(passed)
+        self.assertEqual((one.at, one.signals["check"]), (at(11), "passed"))
+        self.assertEqual(atkit.calls(passed)[("command", "pytest")], {"runs": 1, "failed": 0, "nothing": 0, "seconds": 7.0})
+        failed = next(atkit.held_up(self.background(self.notice(10, "b", "failed", 1), done(11))))
+        self.assertEqual((failed.signals["check"], failed.label), ("failed", "did not hold up"))
+        # With no notice the command has no end, and a command that was stopped neither passed nor failed.
+        for events in (self.background(), self.background(self.notice(10, "b", "stopped", None), done(11)), self.background(self.notice(10, "b", "killed", 137), done(11))):
+            self.assertEqual([event for event in events if event["kind"] == "call_end" and event["id"] == "b"], [])
+            self.assertEqual(next(atkit.held_up(events)).signals["check"], "none ran")
+        # The outcome came after the agent had stopped for good, so the result had no check behind it.
+        late = next(atkit.held_up(self.background(self.notice(10, "b"), prompt(20))))
+        self.assertEqual((late.at, late.signals["check"]), (at(5), "none ran"))
+
+    def test_how_a_command_gets_to_the_background_and_what_its_notice_says(self):
+        def check(*after, **how):
+            return next(atkit.held_up(self.background(*after, done(11), **how))).signals["check"]
+
+        # A command that ran too long is moved there without being asked, and an older log does not name the job.
+        # Either way the line that says it started is not its end: the notice is, here with a failure.
+        self.assertEqual(check(self.notice(10, "b", "failed", 1), asked=False), "failed")
+        self.assertEqual(check(self.notice(10, "b", "failed", 1), stdout="started"), "failed")
+        self.assertEqual(check(asked=False, stdout="2 passed"), "passed")  # waited for: its own line is its end
+        # The exit code decides where it is said, and the status where it is not. The summary quotes the agent's own
+        # words, which may speak of exit codes too.
+        for notice, outcome in ((self.notice(10, "b", "completed", 2), "failed"), (self.notice(10, "b", "failed", None), "failed"), (self.notice(10, "b", "completed", None), "passed"),
+                                (self.notice(10, "b", "failed", 2, said="retry until (exit code 0)</summary>"), "failed"), (self.notice(10, "other"), "none ran")):
+            self.assertEqual(check(notice), outcome)
+        # A person who quotes a notice ends no call.
+        quoted = self.background(self.notice(10, "b", origin={"kind": "human"}))
+        self.assertEqual([event for event in quoted if event["kind"] == "call_end" and event["id"] == "b"], [])
+        # One notice ends one call, once.
+        twice = self.background(self.notice(10, "b"), self.notice(11, "b", "failed", 1), done(12))
+        self.assertEqual([event["failed"] for event in twice if event["kind"] == "call_end" and event["id"] == "b"], [False])
+        # A command that could not start has its end on the spot.
+        unstarted = self.read(prompt(0), use(3, "b", "Bash", command="pytest", run_in_background=True), back(4, "b", error=True), self.notice(10, "b"))
+        self.assertEqual([(event["at"], event["failed"]) for event in unstarted if event["kind"] == "call_end"], [(at(4), True)])
+
+    def test_lines_that_are_not_the_main_conversation_are_left_out(self):
+        aside = {**use(1, "z", "Edit", file_path="x"), "isSidechain": True}
+        events = self.read(prompt(0), {**prompt(1), "isMeta": True}, aside, {"type": "custom-title", "customTitle": "x"}, done(3))
+        self.assertEqual([event["kind"] for event in events], ["turn_start", "message", "usage", "turn_end"])
+
+    def test_a_message_s_tokens_are_counted_once(self):
+        events = self.read(prompt(0), use(1, "a", "Read", message="m1", file_path="x"), use(1, "b", "Read", message="m1", file_path="y"))
+        self.assertEqual([(event["input"], event["cached_input"], event["output"]) for event in events if event["kind"] == "usage"], [(10, 5, 2)])
+
+    def test_calls_carry_names_and_outcomes(self):
+        events = self.read(prompt(0), use(1, "a", "Bash", command="rg needle src"), back(2, "a", error=True, returnCodeInterpretation="No matches found"),
+                           use(3, "b", "mcp__server__lookup"), back(4, "b", error=True), use(5, "c", "Bash", command="sed -i s/a/b/ f"), back(6, "c", bashEditDiff={"x": 1}))
+        table = atkit.calls(events)
+        self.assertEqual(table[("command", "rg")], {"runs": 1, "failed": 0, "nothing": 1, "seconds": 1.0})
+        self.assertEqual(table[("tool", "lookup")]["failed"], 1)
+        self.assertEqual([event.get("wrote") for event in events if event["kind"] == "call_end"], [None, None, True])
+        # The event keeps the log's own word; it is the tally that knows a search with exit code 1 found nothing.
+        self.assertEqual([(event["failed"], event.get("exit")) for event in events if event["kind"] == "call_end"], [(True, 1), (True, None), (False, None)])
+        starts = {event["name"]: event.get("check") for event in events if event["kind"] == "call_start"}
+        self.assertEqual(starts, {"rg": False, "lookup": None, "sed": False})
+
+    def test_the_program_of_a_command_line(self):
+        for command, name in (("cd /x && FOO=1 uv run pytest -q", "uv"), ("/usr/bin/git status", "git"), ("env A=1 make test", "make"), ("echo 'unbalanced", "echo"), ("", "unnamed"),
+                              ("cd /x; ls -la", "ls"), ("cd /x\ngit log", "git"), ("cd /a && cd b && rg x", "rg"), ("cd /x", "cd")):
+            self.assertEqual(claude_code.program(command), name)
+        self.assertTrue(claude_code.CHECK.search("cd /x && FOO=1 uv run pytest -q"))
+        self.assertFalse(claude_code.CHECK.search("git status"))
+
+    def test_only_sessions_of_the_last_days(self):
+        folder = self.sessions(old=self.WORK, new=self.WORK)
+        long_ago = at(0).timestamp()
+        os.utime(Path(folder) / "project" / "old.jsonl", (long_ago, long_ago))
+        self.assertEqual({event["task"] for event in claude_code.read(folder, days=3)}, {"new"})
+        self.assertEqual({event["task"] for event in claude_code.read(folder)}, {"new", "old"})
+
+    def test_what_was_said_around_a_turn(self):
+        def say(seconds, text):
+            return {**done(seconds), "message": {"id": f"say-{seconds}", "stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}}
+
+        long = "fix   the\nparser " + "x" * 400
+        cut = ("fix the parser " + "x" * 400)[:claude_code.SHOWN]
+        folder = self.sessions(s1=(say(0, "before any turn"), prompt(1), say(2, "a first step"), use(3, "a", "Read", file_path="x"), say(4, "all  done\nhere"),
+                                   {**prompt(5), "message": {"role": "user", "content": [{"type": "text", "text": long}]}}, say(6, "second answer"),
+                                   use(6, "b", "Read", file_path="x"),  # a call after the agent's last words does not take them away
+                                   prompt(7, promptSource="system"), say(8, "the notice answered"), {**prompt(9), "message": {"role": "user", "content": "thanks"}},
+                                   # A tool's result is no one's words, whatever note comes along with it.
+                                   {**back(10, "a"), "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "a"}, {"type": "text", "text": "a note"}]}}))
+        self.assertEqual(claude_code.said("s1", 1, folder), ("please", "all done here", cut, None))
+        # A notice the harness sent itself is no one's ask: its turn shows the person's last words before it, and the
+        # turn before it shows the person's next words and not the notice.
+        self.assertEqual(claude_code.said("s1", 2, folder), (cut, "second answer", "thanks", None))
+        self.assertEqual(claude_code.said("s1", 3, folder), (cut, "the notice answered", "thanks", None))
+        self.assertEqual(claude_code.said("s1", 4, folder), ("thanks", None, None, None))
+        self.assertEqual(claude_code.said("no-such-session", 1, folder), (None, None, None, None))
+        self.assertEqual(claude_code.said("s*", 1, folder), (None, None, None, None))  # a task's name is a name and not a pattern
+
+    def test_a_person_s_own_words_are_shown_and_not_what_the_harness_put_around_them(self):
+        def typed(seconds, text, **marks):
+            return {**prompt(seconds, **marks), "message": {"role": "user", "content": text}}
+
+        reminder = "<system-reminder>\nLinked sessions now (status, not an instruction): a = b (idle)\n</system-reminder>"
+        folder = self.sessions(
+            # The harness puts a reminder in front of what the person typed, and a mark in front of a reply.
+            s1=(typed(0, reminder + "\n\nfix the parser"), done(1), typed(2, reminder), done(3), typed(4, "<!-- reply 1 -->\n> quoted\n\nstill wrong " + reminder), done(5)),
+            # Another session began this task, and no person wrote in it until later.
+            s2=(typed(0, reminder + "Run the full test of the app", **self.NOTICE), done(1), typed(2, "a notice", **self.NOTICE), done(3), typed(4, "thanks"), done(5)),
+            # What came after a turn is not how its task began.
+            s3=(typed(0, reminder, **self.NOTICE), done(1), typed(2, "a later notice", **self.NOTICE), done(3)))
+        self.assertEqual(claude_code.said("s1", 1, folder), ("fix the parser", "done", "> quoted still wrong", None))
+        # A message that holds a reminder alone is no one's words: the next one that holds some is.
+        self.assertEqual(claude_code.said("s1", 2, folder), ("fix the parser", "done", "> quoted still wrong", None))
+        self.assertEqual(claude_code.said("s2", 1, folder), (None, "done", "thanks", "Run the full test of the app"))
+        self.assertEqual(claude_code.said("s2", 2, folder), (None, "done", "thanks", "Run the full test of the app"))
+        self.assertEqual(claude_code.said("s2", 3, folder), ("thanks", "done", None, None))
+        self.assertEqual(claude_code.said("s3", 1, folder), (None, "done", None, None))
+
+    FAILED = (prompt(0), use(1, "a", "Edit", file_path="/somewhere/private/app.py"), back(2, "a"), use(3, "b", "Bash", command="pytest"), back(4, "b", error=True), done(5), prompt(9))
+
+    def host(self, typed, *arguments):
+        """Run the example host with what a person types, and give back what it printed."""
+        argv, stdin = sys.argv, sys.stdin
+        self.addCleanup(setattr, sys, "argv", argv)
+        self.addCleanup(setattr, sys, "stdin", stdin)
+        sys.argv, sys.stdin = ["label_by_hand.py", *map(str, arguments)], io.StringIO(typed)
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            runpy.run_path(str(EXAMPLES.parent / "label_by_hand.py"), run_name="__main__")
+        return printed.getvalue()
+
+    def test_the_example_host_labels_by_hand(self):
+        home = claude_code.HOME
+        self.addCleanup(setattr, claude_code, "HOME", home)
+        claude_code.HOME = Path(self.sessions(s1=self.FAILED))
+        answers = claude_code.HOME / "answers.json"
+        text = self.host("n\n", "--answers", answers)
+        self.assertRegex(text, r"Result 1 of 1\n  \d{4}-\d\d-\d\d \d\d:\d\d\n  files: app\.py\n  you asked: please\n  the agent said: done\n  you said next: please\n")
+        self.assertNotIn("/somewhere/private", text)  # a file is named, and the folder it lies in is not
+        # Nothing AtKit made of the result is shown before the person has answered.
+        self.assertNotIn("failed", text.split("1 labels given")[0])
+        self.assertEqual(list(json.loads(answers.read_text()).values()), ["did not hold up"])
+        self.assertRegex(text, r"1 labels given\nagreement 100% among the results both decided\n  AtKit: did not hold up\s+person: did not hold up\s+1\n")
+        # A later run asks only for what is left, and a folder of events works the same way.
+        self.assertNotIn("Result 1", self.host("", "--answers", answers))
+        events = self.host("", EXAMPLES, "--answers", claude_code.HOME / "none.json")
+        self.assertRegex(events, r"Result 1 of 1\n  \d{4}-\d\d-\d\d \d\d:\d\d\nheld up \(h\).*\n0 labels given\n$")
+
+    def test_a_line_copied_from_another_session_counts_in_its_own_alone(self):
+        def of(session, *entries):
+            return [{**entry, "sessionId": session} for entry in entries]
+
+        # A session that goes on in a new file copies its history there. Each copied line still names the first session.
+        first = of("first", prompt(0), use(1, "a", "Edit", file_path="x"), back(2, "a"), use(3, "b", "Bash", command="pytest"), back(4, "b"), done(5))
+        went_on = of("later", {**prompt(10), "message": {"role": "user", "content": "now the next part"}}, use(11, "c", "Edit", file_path="y"), back(12, "c"), done(13))
+        for names in (("first", "later"), ("later", "first")):  # whichever file is read first
+            folder = self.sessions(**{names[0]: first if names[0] == "first" else first + went_on, names[1]: first if names[1] == "first" else first + went_on})
+            events = list(claude_code.read(folder))
+            self.assertEqual(sorted((one.task, one.at, one.files) for one in atkit.held_up(events)), [("first", at(5), ("x",)), ("later", at(13), ("y",))])
+            self.assertEqual(atkit.calls(events)[("command", "pytest")]["runs"], 1)
+            self.assertEqual(len([event for event in events if event["kind"] == "usage"]), 5)  # eight if the copies counted
+            self.assertEqual(Counter(event["task"] for event in events if event["kind"] == "turn_start"), {"first": 1, "later": 1})
+            # The new session's turns are counted from its own first line, and what was asked before it is still known.
+            self.assertEqual(claude_code.said("later", 1, folder), ("now the next part", "done", None, None))
+            self.assertEqual(claude_code.said("first", 1, folder), ("please", "done", None, None))
+            # Before its own first turn the new session said nothing: the words in the lines it copied are the old one's.
+            self.assertEqual(claude_code.said("later", 0, folder), ("please", None, "now the next part", None))
+        # A session that went on with no new ask: the work it finishes is its own, asked for in the lines it copied.
+        folder = self.sessions(first=first[:3], later=first[:3] + of("later", use(11, "c", "Edit", file_path="y"), back(12, "c"), done(13)))
+        self.assertEqual([(one.task, one.files) for one in atkit.held_up(claude_code.read(folder))], [("later", ("y",))])
+        self.assertEqual(claude_code.said("later", 0, folder), ("please", "done", None, None))
+        # A line that names no session is its file's own, as before.
+        self.assertFalse(claude_code.copied(prompt(0), Path("any.jsonl")))
+
+    def test_the_report_needs_no_folder(self):
+        home = claude_code.HOME
+        self.addCleanup(setattr, claude_code, "HOME", home)
+        claude_code.HOME = Path(self.sessions(s1=self.WORK))
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            self.assertEqual(cli.main(["report"]), 0)
+        self.assertRegex(printed.getvalue(), r"Results the agent called ready\s+1\n  implied, with no claim logged\s+1\n")
+        self.assertRegex(printed.getvalue(), r"s1\s+not clear\s+passed")
+
+
+class TestReport(unittest.TestCase):
+    def test_found_commits_and_changed_files_are_counted_apart(self):
+        results = [atkit.Result("t1", 1, at(0), "4f2a9c1", GOOD, "held up", implied=True, found=True),
+                   atkit.Result("t2", 1, at(0), None, {**GOOD, "kept": "not known", "again": "changed again"}, "not clear", implied=True),
+                   atkit.Result("t3", 1, at(0), None, {**GOOD, "kept": "not known"}, "not clear", implied=True)]
+        results.append(atkit.Result("t4", 1, at(0), None, {**GOOD, "kept": "not known", "again": "rewritten"}, "did not hold up", implied=True))
+        text = cli.report(results)
+        self.assertRegex(text, r"implied, with no claim logged\s+4\n  commit found by its files\s+1\n  rewritten later in the task\s+1\n  same files changed again\s+1\n")
+        # The share is of the decided results alone, and the line says how few those are.
+        self.assertRegex(text, r"held-up share\s+50%  \(too few or too alike for a range\), of the 2 decided out of 4\n")
+        self.assertRegex(text, r"t1\s+held up\s+passed\s+kept\s+left alone\s+merged as it was\s+none\n")
+        self.assertRegex(text, r"t2\s+not clear\s+passed\s+kept\s+changed again\s+not known\s+none\n")
+
+    def test_the_example_report(self):
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            self.assertEqual(cli.main(["report", str(EXAMPLES)]), 0)
+        text = printed.getvalue()
+        self.assertRegex(text, r"Results the agent called ready\s+3\n")
+        self.assertRegex(text, r"did not hold up\s+1\n")
+        self.assertRegex(text, r"add-retry\s+did not hold up\s+failed")
+        self.assertRegex(text, r"rename-flag\s+not clear\s+none ran\s+not known\s+not known\s+not known\s+came")
+        self.assertNotIn("does not read", text)
+        self.assertRegex(text, r"command pytest\s+3\s+1\s+0\s+97\n")
+
+
+class TestPage(unittest.TestCase):
+    def results(self, held=3, not_held=3, unclear=1):
+        names = ["held up"] * held + ["did not hold up"] * not_held + ["not clear"] * unclear
+        return [atkit.Result(f"t{number % 3}", number, at(number), "4f2a9c1", {**GOOD, "again": "rewritten" if one == "did not hold up" else "left alone"}, one,
+                             files=("/home/someone/project/src/app.py", "notes.md"), repo="/home/someone/project") for number, one in enumerate(names)]
+
+    def check(self, results=None, size=4, said=lambda task, turn: (f"ask of {task}", "all done", None, None)):
+        if not hasattr(self, "kept"):
+            folder = tempfile.TemporaryDirectory()
+            self.addCleanup(folder.cleanup)
+            self.kept = Path(folder.name) / "deep" / "labels.json"
+        return page.Check(self.results() if results is None else results, self.kept, said, size)
+
+    def serve(self, check=None):
+        httpd = page.server(check or self.check())
+        self.thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        return httpd
+
+    def ask(self, httpd, name, body=None, address=None, sent=None, **headers):
+        """Ask the page's server for a name under its address; `body` is sent as JSON, `sent` as it is."""
+        data = sent if sent is not None else None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request((address or httpd.url) + name, data=data, headers={**({"Content-Type": "application/json"} if data is not None else {}), **headers})
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status, response.read().decode(), response.headers
+        except urllib.error.HTTPError as refused:
+            with refused:
+                return refused.code, refused.read().decode(), refused.headers
+
+    def test_the_page_is_served_at_a_secret_address_to_this_machine_alone(self):
+        httpd = self.serve()
+        status, body, headers = self.ask(httpd, "")
+        self.assertEqual((status, httpd.server_address[0]), (200, "127.0.0.1"))
+        self.assertIn("Check the labels", body)
+        nonce = headers["Content-Security-Policy"].split("script-src 'nonce-")[1].split("'")[0]
+        self.assertIn("default-src 'none'", headers["Content-Security-Policy"])
+        self.assertEqual((body.count(f'nonce="{nonce}"'), "{{nonce}}" in body, headers["Cache-Control"]), (2, False, "no-store"))
+        self.assertNotEqual(nonce, self.ask(httpd, "")[2]["Content-Security-Policy"].split("script-src 'nonce-")[1].split("'")[0])
+        # Without the secret there is nothing here, whatever is asked for.
+        origin = f"http://127.0.0.1:{httpd.server_port}/"
+        for address, name in ((origin, ""), (origin, "items"), (origin + "x" * len(httpd.token) + "/", "items"), (origin + "caf%C3%A9/", "items"), (httpd.url, "items/more"), (httpd.url, "labels.json")):
+            self.assertEqual(self.ask(httpd, name, address=address)[0], 404, (address != httpd.url, name))
+        self.assertEqual(self.ask(httpd, "answer", {"key": "k", "label": "held up"}, address=origin)[0], 404)
+        # A name another site points at this machine is not this machine's, and another site's page cannot send JSON.
+        self.assertEqual(self.ask(httpd, "items", Host="evil.example")[0], 403)
+        self.assertEqual(self.ask(httpd, "items", Host=f"localhost:{httpd.server_port}")[0], 200)
+        self.assertEqual(self.ask(httpd, "answer", sent=b"{}", **{"Content-Type": "text/plain"})[0], 415)
+
+    def test_nothing_atkit_made_of_a_result_is_shown_before_every_answer_is_in(self):
+        httpd = self.serve()
+        status, body, _ = self.ask(httpd, "items")
+        sample = json.loads(body)
+        self.assertEqual((status, len(sample["items"]), sample["given"], sample["gone"]), (200, 4, {}, 0))
+        for item in sample["items"]:
+            self.assertEqual(set(item), {"key", "when", "repo", "files", "more", "asked", "answered", "next", "began"})
+            self.assertEqual((item["repo"], item["files"], item["more"], item["answered"], item["next"]), ("project", ["app.py", "notes.md"], 0, "all done", None))
+            self.assertRegex(item["when"], r"^\d{4}-\d\d-\d\d \d\d:\d\d$")
+        for hidden in ("/home/someone", "4f2a9c1", "rewritten", "left alone", "signals", "mine"):
+            self.assertNotIn(hidden, body)
+        keys = [item["key"] for item in sample["items"]]
+        for key in keys[:3]:
+            self.assertEqual(self.ask(httpd, "result")[0], 409)
+            self.ask(httpd, "answer", {"key": key, "label": "held up"})
+        self.assertEqual(self.ask(httpd, "result")[0], 409)
+        self.assertNotIn("mine", self.ask(httpd, "result")[1])
+        self.ask(httpd, "answer", {"key": keys[3], "label": "not clear"})
+        status, body, _ = self.ask(httpd, "result")
+        result = json.loads(body)
+        self.assertEqual((status, [item["key"] for item in result["items"]], [item["theirs"] for item in result["items"]]), (200, keys, ["held up"] * 3 + ["not clear"]))
+        self.assertEqual({item["mine"] for item in result["items"]}, {"held up", "did not hold up"})
+        self.assertEqual(set(result["items"][0]["signals"]), {"check", "tests", "again", "kept"})
+        self.assertNotIn("/home/someone", body)
+
+    def test_answers_are_kept_as_they_are_given_and_a_later_visit_goes_on(self):
+        results = self.results()
+        httpd = self.serve(self.check(results))
+        keys = [item["key"] for item in json.loads(self.ask(httpd, "items")[1])["items"]]
+        self.assertEqual(self.ask(httpd, "answer", {"key": keys[0], "label": "did not hold up"})[:2], (200, '{"left": 3}'))
+        self.assertEqual(json.loads(self.kept.read_text()), {"drawn": keys, "labels": {keys[0]: "did not hold up"}})
+        # An answer given again takes the place of the first.
+        self.assertEqual(self.ask(httpd, "answer", {"key": keys[0], "label": "held up"})[:2], (200, '{"left": 3}'))
+        for wrong in ({"key": keys[1], "label": "fine"}, {"key": "t9|gone", "label": "held up"}, {"key": keys[1]}, ["held up"], {"key": [], "label": "held up"}):
+            self.assertEqual(self.ask(httpd, "answer", wrong)[0], 400, wrong)
+        self.assertEqual(self.ask(httpd, "answer", sent=b"not json")[0], 400)
+        self.assertEqual(self.ask(httpd, "answer", sent=b" " * (page.MOST + 1))[0], 413)
+        self.assertEqual(self.ask(httpd, "more", {})[0], 404)
+        self.assertEqual(json.loads(self.kept.read_text())["labels"], {keys[0]: "held up"})
+        # The next visit keeps the sample it drew, in its order, and shows the answers given.
+        later = self.check(results[::-1]).items()
+        self.assertEqual(([item["key"] for item in later["items"]], later["given"], later["gone"]), (keys, {keys[0]: "held up"}, 0))
+        # A result of the sample that is not read any more is counted and left out, and its answer still counts.
+        fewer = self.check([one for one in results if one.key != keys[0]])
+        self.assertEqual(([item["key"] for item in fewer.items()["items"]], fewer.items()["given"], fewer.items()["gone"]), (keys[1:], {}, 1))
+        for key in keys[1:]:
+            fewer.answer(key, "held up")
+        self.assertIn(["gone", "held up", 1], fewer.result()["pairs"])
+        with self.assertRaisesRegex(ValueError, "not an answer"):
+            fewer.answer(keys[0], "held up")
+
+    def test_the_check_ends_in_a_decision(self):
+        for numbers, said in (((90, 82, 97), "match"), ((80, 80, 80), "match"), ((60, 40, 79.9), "do not match"), ((83, 70, 95), "not clear"), ((90, 79.9, 100), "not clear"), ((70, 60, 80), "not clear"),
+                              ((90, None, None), "not clear"), ((None, None, None), "not known")):
+            self.assertEqual(page.decision(*numbers), said, numbers)
+
+        def answered(results, same, size=30):
+            self.__dict__.pop("kept", None)  # a labels file of its own
+            check = self.check(results, size)
+            for one in check.shown:
+                check.answer(one.key, one.label if same else "held up" if one.label != "held up" else "did not hold up")
+            return check.result()
+
+        # Twenty answers that all agree leave nothing to draw again: the rule of three bounds the share. Four are too few.
+        agreed = answered(self.results(10, 10), same=True)
+        self.assertEqual((agreed["share"], agreed["low"], agreed["high"], agreed["decided"], agreed["bar"], agreed["decision"]), (100, 85, 100, 20, 80, "match"))
+        self.assertEqual(agreed["pairs"], [["did not hold up", "did not hold up", 10], ["held up", "held up", 10]])
+        few = answered(self.results(2, 2), same=True)
+        self.assertEqual((few["share"], few["low"], few["decision"]), (100, 25, "not clear"))
+        differ = answered(self.results(10, 10), same=False)
+        self.assertEqual((differ["share"], differ["low"], differ["high"], differ["decision"]), (0, 0, 15, "do not match"))
+        # A mixed outcome has its range drawn by task, and a person who could decide nothing leaves it not known.
+        self.__dict__.pop("kept", None)  # a labels file of its own
+        mixed = self.check(self.results(10, 10), 30)
+        for number, one in enumerate(sorted(mixed.shown, key=lambda one: one.turn)):
+            mixed.answer(one.key, one.label if number % 4 else "not clear" if number == 0 else "held up" if one.label != "held up" else "did not hold up")
+        result = mixed.result()
+        self.assertEqual((result["decided"], round(result["share"]), result["decision"]), (19, 79, "not clear"))
+        self.assertTrue(0 < result["low"] < result["share"] < result["high"] < 100)
+        nothing = answered(self.results(2, 2), same=True)
+        self.assertIsNotNone(nothing["share"])
+        self.__dict__.pop("kept", None)  # a labels file of its own
+        undecided = self.check(self.results(2, 2), 30)
+        for one in undecided.shown:
+            undecided.answer(one.key, "not clear")
+        self.assertEqual((undecided.result()["share"], undecided.result()["decided"], undecided.result()["decision"]), (None, 0, "not known"))
+
+    def test_no_result_to_check_and_a_file_that_is_not_a_labels_file(self):
+        empty = self.check(self.results(0, 0, 3))
+        self.assertEqual((empty.items(), self.kept.exists()), ({"items": [], "given": {}, "gone": 0}, False))
+        self.kept.parent.mkdir()
+        for wrong in ("not json", "[]", '{"labels": {}}', '{"drawn": [], "labels": []}', '{"drawn": [], "labels": {"k": "fine"}}'):
+            self.kept.write_text(wrong)
+            with self.assertRaisesRegex(ValueError, "is not a labels file"):
+                self.check()
+
+    def test_done_on_the_page_stops_the_server(self):
+        httpd = self.serve()
+        self.assertEqual(self.ask(httpd, "stop", {})[0], 200)
+        self.thread.join(timeout=5)
+        self.assertFalse(self.thread.is_alive())
+
+    def test_the_command_opens_the_page_on_the_results(self):
+        served = []
+        serve = page.serve
+        self.addCleanup(setattr, page, "serve", serve)
+        page.serve = lambda check, port: served.append((check, port))
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["ui", str(EXAMPLES), "--labels", str(Path(folder.name) / "labels.json"), "--port", "8123"]), 0)
+        (check, port), = served
+        # A folder of events holds nothing of what was said; the agent's own logs do.
+        self.assertEqual((port, [(item["files"], item.get("asked")) for item in check.items()["items"]]), (8123, [([], None)]))
+        home = claude_code.HOME
+        self.addCleanup(setattr, claude_code, "HOME", home)
+        claude_code.HOME = Path(TestClaudeCode.sessions(self, s1=TestClaudeCode.FAILED))
+        with contextlib.redirect_stderr(io.StringIO()):
+            cli.main(["ui", "--labels", str(Path(folder.name) / "other.json")])
+        (item,) = served[1][0].items()["items"]
+        self.assertEqual((served[1][1], item["files"], item["asked"], item["answered"], item["next"]), (0, ["app.py"], "please", "done", "please"))
+
+
+if __name__ == "__main__":
+    unittest.main()
