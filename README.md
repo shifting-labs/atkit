@@ -56,7 +56,11 @@ for one in atkit.progress(atkit.read("examples/events")):
     print(one.task, one.stage, one.state)
 ```
 
-A task that names no stage is left out: where its work stands is not known. An agent's own logs name none.
+An agent's own logs name no stage. For those, AtKit works three stages out from the repository, one for each
+result: **not committed**, **committed**, and **merged**, which is the end. Work with no commit is timed from the
+result, and committed work from its commit. Only a result whose lines were left alone is counted: one that was
+rewritten, reworked or reverted is no longer on its way, and of one that names no file nothing can be said.
+`atkit.standing(results)` gives the same list from Python.
 
 ## Try it
 
@@ -203,8 +207,7 @@ left out.
   wish reads as rework of the earlier one. AtKit cannot tell a new wish from a repair before the commit.
 - The search for a result's commit asks git once for each result, which is slow on a long history.
 - The local page has its first screen only, the check of the labels.
-- Stages are read only where a harness writes them. Nothing is worked out from an agent's own logs or from git yet,
-  such as work that was never committed or never merged.
+- A commit is looked for in the week after a result, so work that was committed later reads as not committed.
 - The change check, experiments and the guard part are not started.
 
 ## Tests

@@ -472,6 +472,51 @@ class TestRepository(unittest.TestCase):
         # And files named without their lines.
         self.assertEqual(results(wrote(10, code), result(implied=True)), [(at(100), (code,))])
 
+    def standing(self, commit=None, merged="not known", again="left alone", repo=True, task="t", seconds=0):
+        return atkit.Result(task, 1, at(seconds), commit, {**GOOD, "merged": merged, "again": again}, "not clear", repo=str(self.repo) if repo else None)
+
+    def test_stages_are_worked_out_from_the_repository_where_none_is_named(self):
+        self.git("checkout", "--quiet", "-b", "side", "main")
+        name = self.commit("on a branch", {"app.py": "def add(a, b):\n    return a + b + 0\n"}, date="2026-01-03T00:00:00+00:00")
+        self.git("checkout", "--quiet", "main")
+        results = [self.standing(task="never committed"), self.standing(name, "not merged yet", task="on a branch"), self.standing(name, "merged as it was", task="landed", seconds=50)]
+        day = 86400
+        self.assertEqual(atkit.standing(results, at(5 * day)), [atkit.Progress("never committed", "not committed", at(0), "stuck"), atkit.Progress("landed", "merged", at(50), "done"),
+                                                              atkit.Progress("on a branch", "committed", at(2 * day), "stuck")])
+        # Work is stuck when nothing moved it for more than two days: from the result where it has no commit, and from
+        # the commit where it has one.
+        self.assertEqual([one.state for one in atkit.standing(results, at(2 * day))], ["moving", "done", "moving"])
+        self.assertEqual([one.state for one in atkit.standing(results, at(2 * day + 1))], ["stuck", "done", "moving"])
+        self.assertEqual([one.state for one in atkit.standing(results, at(4 * day + 1))], ["stuck", "done", "stuck"])
+        self.assertEqual([one.state for one in atkit.standing(results, at(9 * day), after=timedelta(days=30))], ["moving", "done", "moving"])
+        # Work that was changed again, reworked or reverted is no longer on its way, and of work that names no file
+        # or no repository nothing can be said.
+        away = [self.standing(again="rewritten"), self.standing(again="changed again"), self.standing(again="not known"), self.standing(repo=False),
+                self.standing(name, "reworked"), self.standing(name, "reverted"), self.standing(name, "not known")]
+        self.assertEqual(atkit.standing(away, at(5 * day)), [])
+
+    def test_the_report_works_the_stages_out_for_a_task_that_names_none(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+
+        def write(name, *events):
+            lines = ['{"format": "atkit", "version": 1}'] + [json.dumps({**event, "task": name, "at": event["at"].isoformat()}) for event in events]
+            (Path(folder.name) / f"{name}.jsonl").write_text("\n".join(lines) + "\n")
+
+        write("plain", *wrote(10, "app.py", LINES[:3]), result(), *wrote(110, "app.py", ["one more line of it"]), result(200))
+        write("staged", *wrote(10, "app.py", LINES[:3]), result(), stage(150, "review"))
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            self.assertEqual(cli.main(["report", folder.name, "--repo", str(self.repo)]), 0)
+        # The task that names its stage is one piece of work. In the other, each result is one, and neither was committed.
+        self.assertRegex(printed.getvalue(), r"Work by its stage\s+3\n  moving\s+0\n  stuck\s+3\n  done\s+0\n  stuck share\s+100%")
+        # The longest in its stage comes first, whichever way its stage was known.
+        self.assertRegex(printed.getvalue(), r"\nStuck work  Stage\s+Days there\nplain\s+not committed\s+\d+\nstaged\s+review\s+\d+\nplain\s+not committed\s+\d+\n")
+        patient = io.StringIO()
+        with contextlib.redirect_stdout(patient):
+            cli.main(["report", folder.name, "--repo", str(self.repo), "--stuck", "99999"])
+        self.assertRegex(patient.getvalue(), r"Work by its stage\s+3\n  moving\s+3\n  stuck\s+0\n")
+
     def test_a_commit_the_repository_does_not_have(self):
         self.assertEqual(kept.merged(self.repo, "0" * 40, "main"), "not known")
         self.assertEqual(kept.tests(self.repo, "0" * 40), "not known")
@@ -646,18 +691,25 @@ class TestStages(unittest.TestCase):
         standing = [atkit.Progress("old-task", "review", at(0), "stuck"), atkit.Progress("b", "working", at(self.DAY), "stuck"), atkit.Progress("c", "review", at(4 * self.DAY), "moving"),
                     atkit.Progress("d", "review", at(4 * self.DAY), "moving"), atkit.Progress("e", "merged", at(0), "done")]
         text = cli.report([], standing=standing, now=at(5 * self.DAY + 100))
-        self.assertRegex(text, r"Work that names its stage\s+5\n  moving\s+2\n  stuck\s+2\n  done\s+1\n  stuck share\s+50%  \(\d+ to \d+\), of the 4 not done\n")
+        self.assertRegex(text, r"Work by its stage\s+5\n  moving\s+2\n  stuck\s+2\n  done\s+1\n  stuck share\s+50%  \(\d+ to \d+\), of the 4 not done\n")
         self.assertRegex(text, r"\nStuck work  Stage    Days there\nold-task    review            5\nb           working           4$")
         # Nothing is said of stages where no task names one, and no table where nothing is stuck.
         self.assertNotIn("stage", cli.report([]))
         self.assertNotIn("Stuck work", cli.report([], standing=standing[2:]))
+        # Only the longest stuck are listed, and the share's range is drawn by task: one task's work is too few for one.
+        many = [atkit.Progress(f"t{number:02}", "review", at(number), "stuck") for number in range(15)] + [atkit.Progress("t99", "review", at(99), "moving")]
+        listed = cli.report([], standing=many, now=at(9 * self.DAY))
+        self.assertRegex(listed, r"\nt11\s+review\s+8\n\(3 more pieces of stuck work not shown\)$")
+        self.assertRegex(listed, r"stuck share\s+94%  \(\d+ to 100\), of the 16 not done\n")
+        one_task = [atkit.Progress("t", "not committed", at(number), "stuck" if number % 2 else "moving") for number in range(6)]
+        self.assertRegex(cli.report([], standing=one_task, now=at(9 * self.DAY)), r"stuck share\s+50%  \(too few or too alike for a range\), of the 6 not done\n")
         self.assertRegex(cli.report([], standing=standing[4:]), r"done\s+1$")
 
     def test_the_days_that_make_work_stuck_are_a_setting(self):
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed):
             self.assertEqual(cli.main(["report", str(EXAMPLES), "--stuck", "99999"]), 0)
-        self.assertRegex(printed.getvalue(), r"Work that names its stage\s+3\n  moving\s+2\n  stuck\s+0\n  done\s+1\n")
+        self.assertRegex(printed.getvalue(), r"Work by its stage\s+3\n  moving\s+2\n  stuck\s+0\n  done\s+1\n")
         self.assertNotIn("Stuck work", printed.getvalue())
 
     def test_a_stage_needs_its_name(self):
@@ -1074,7 +1126,7 @@ class TestReport(unittest.TestCase):
         self.assertRegex(text, r"rename-flag\s+not clear\s+none ran\s+not known\s+not known\s+not known\s+came")
         self.assertNotIn("does not read", text)
         # The three tasks name their stages: one went all the way, and two have stood where they are since November.
-        self.assertRegex(text, r"Work that names its stage\s+3\n  moving\s+0\n  stuck\s+2\n  done\s+1\n")
+        self.assertRegex(text, r"Work by its stage\s+3\n  moving\s+0\n  stuck\s+2\n  done\s+1\n")
         self.assertRegex(text, r"\nadd-retry    review\s+\d+\nrename-flag  working\s+\d+\n")
         self.assertRegex(text, r"command pytest\s+3\s+1\s+0\s+97\n")
 

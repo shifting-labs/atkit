@@ -1,6 +1,7 @@
 """The atkit command. `atkit report FOLDER` labels every result the agent called ready and counts the labels. With no
 folder it reads the agent's own session logs, so the first report needs no setup. Where the events name the stages
-of the work, the report also says which work is moving and which is stuck. `atkit ui` opens AtKit's page on this
+of the work, the report also says which work is moving and which is stuck, and where they name none it works the
+stages out from the repository. `atkit ui` opens AtKit's page on this
 machine, where a person checks those labels against their own."""
 
 import argparse
@@ -12,14 +13,14 @@ import sys
 from atkit import claude_code, events, kept, page, stages, tally
 
 LABELS = ("kept", "not kept", "not clear")
-MOST = 12  # the programs and tools shown, the most runs first
+MOST = 12  # the programs and tools shown, the most runs first, and the stuck work shown, the longest stuck first
 DAYS = 14  # how far back the agent's own logs are read when no folder is named
 
 
 def report(results, others=None, called=None, standing=(), now=None):
     """The report as text: the counts, the kept share with its range, one line for every result, the work by where it
-    stands (`standing`, a list of Progress), the calls by program and tool, and the events of kinds AtKit does not
-    read, as {kind: count}."""
+    stands (`standing`, a list of Progress, the longest in its stage first), the calls by program and tool, and the
+    events of kinds AtKit does not read, as {kind: count}."""
     counts = Counter(result.label for result in results)
     lines = ["AtKit report", "", f"{'Results the agent called ready':<34}{len(results):>5}"]
     implied = sum(result.implied for result in results)
@@ -44,18 +45,26 @@ def report(results, others=None, called=None, standing=(), now=None):
         lines += [""] + ["  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip() for row in rows]
     if standing:
         states = Counter(one.state for one in standing)
-        lines += ["", f"{'Work that names its stage':<34}{len(standing):>5}"] + [f"  {name:<32}{states[name]:>5}" for name in ("moving", "stuck", "done")]
-        # Each task is one piece of work, so the range is drawn over the tasks that are not done.
-        value, low, high = kept.ranged([[one.state == "stuck", 1] for one in standing if one.state != "done"])
+        lines += ["", f"{'Work by its stage':<34}{len(standing):>5}"] + [f"  {name:<32}{states[name]:>5}" for name in ("moving", "stuck", "done")]
+        # The pieces of work of one task share its fate, so the range is drawn by task over the work that is not done.
+        by_task = {}
+        for one in standing:
+            if one.state != "done":
+                pair = by_task.setdefault(one.task, [0, 0])
+                pair[0] += one.state == "stuck"
+                pair[1] += 1
+        value, low, high = kept.ranged(list(by_task.values()))
         if value is not None:
             spread = f"({low:.0f} to {high:.0f})" if low is not None else "(too few or too alike for a range)"
             lines.append(f"  {'stuck share':<32}{value:>4.0f}%  {spread}, of the {states['moving'] + states['stuck']} not done")
         stuck = [one for one in standing if one.state == "stuck"]
         if stuck:
             now = now or datetime.now(timezone.utc)
-            rows = [("Stuck work", "Stage", "Days there")] + [(one.task, one.stage, str((now - one.since).days)) for one in stuck]
+            rows = [("Stuck work", "Stage", "Days there")] + [(one.task, one.stage, str((now - one.since).days)) for one in stuck[:MOST]]
             widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]))]
             lines += [""] + ["  ".join([row[0].ljust(widths[0]), row[1].ljust(widths[1]), row[2].rjust(widths[2])]) for row in rows]
+            if len(stuck) > MOST:
+                lines.append(f"({len(stuck) - MOST} more pieces of stuck work not shown)")
     if called:
         rows = [("Calls", "Runs", "Failed", "Found nothing", "Seconds")]
         rows += [(f"{kind} {name}", str(row["runs"]), str(row["failed"]), str(row["nothing"]), f"{row['seconds']:.0f}") for (kind, name), row in list(called.items())[:MOST]]
@@ -104,7 +113,12 @@ def main(argv=None):
             # What was said around a result is in the agent's log alone; a folder of events holds none of it.
             page.serve(page.Check(results, args.labels, None if args.events else claude_code.said), args.port)
         else:
-            print(report(results, others, called.table(), list(moving.progress(after=timedelta(days=args.stuck)))))
+            # A task whose harness names its stages is one piece of work. For any other, each result is one, and its
+            # stage is worked out from the repository.
+            after = timedelta(days=args.stuck)
+            unnamed = [one for one in results if one.task not in moving.last]
+            standing = sorted([*moving.progress(after=after), *stages.standing(unnamed, after=after)], key=lambda one: (one.since, one.task))
+            print(report(results, others, called.table(), standing))
     except ValueError as wrong:
         parser.error(str(wrong))
     return 0
