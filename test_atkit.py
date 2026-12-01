@@ -7,17 +7,19 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
 
 import atkit
-from atkit import claude_code, cli, events, kept, page, stages
+from atkit import claude_code, cli, events, kept, out, page, stages, writer
 
 START = datetime(2026, 1, 1, tzinfo=timezone.utc)
 EXAMPLES = Path(__file__).parent / "examples" / "events"
@@ -117,6 +119,18 @@ class TestLines(unittest.TestCase):
         self.assertNotEqual(kept.fingerprint("alpha = compute(1)"), kept.fingerprint("alpha = compute(2)"))
         self.assertEqual([kept.fingerprint(short) for short in ("}", "    else:", "")], [None, None, None])
         self.assertEqual(len(kept.prints("alpha = compute(1)\n}\n  alpha = compute(1)\n")), 1)
+
+    def test_a_fingerprint_is_the_same_in_every_language(self):
+        # Values for a harness in another language to check its own against.
+        self.assertEqual(kept.fingerprint("alpha = compute(1)"), "d6923c8599")
+        self.assertEqual(kept.fingerprint(" \t\v\falpha = compute(1) \r\n"), "d6923c8599")
+        # Only those characters are taken off, and only a line feed ends a line, whatever else Python calls a space or a line's end.
+        self.assertNotEqual(kept.fingerprint("\u00a0alpha = compute(1)"), "d6923c8599")
+        for inside in ("\r", "\f", "\v", "\x1c", "\x85", "\u2028"):
+            self.assertEqual(kept.prints(f"alpha = {inside}compute(1)\n"), {kept.fingerprint(f"alpha = {inside}compute(1)")}, repr(inside))
+        # A character outside the basic plane counts once, and half of one, which no text should hold, stops nothing.
+        self.assertEqual((kept.fingerprint("\U0001f600" * 7), kept.fingerprint("\U0001f600" * 8) is None), (None, False))
+        self.assertEqual(kept.fingerprint("alpha = \ud83d"), kept.fingerprint("alpha = ?"))
 
     def test_other_parts_of_the_file_changing_later_leave_the_result_alone(self):
         self.assertEqual(self.again(wrote(200, "app.py", ["something else entirely"])).signals["again"], "left alone")
@@ -293,6 +307,15 @@ class TestRepository(unittest.TestCase):
         self.assertEqual(next(atkit.results(self.named(*LINES[:3]), repo=self.repo)).signals["merged"], "reworked")
         self.assertEqual(next(atkit.results(self.named(*LINES), repo=self.repo)).signals["merged"], "reworked")  # two of four
         self.assertEqual(next(atkit.results(self.named(*LINES[:2]), repo=self.repo)).signals["merged"], "merged as it was")  # none of two
+
+    def test_a_line_is_the_same_in_git_as_in_the_events(self):
+        odd = "alpha = \rcompute(1)\nbeta = \u2028compute(2)\ngamma = \x0ccompute(3) é\r\n"
+        (self.repo / "odd.py").write_bytes(odd.encode())
+        self.git("add", "--all")
+        self.git("commit", "--quiet", "--message", "odd lines")
+        name = self.git("rev-parse", "HEAD")
+        self.assertEqual((kept.missing(self.repo, name, {"odd.py": kept.prints(odd)}), len(kept.prints(odd))), (0, 3))
+        self.assertEqual(kept.added_by(self.repo, name), {"odd.py": kept.prints(odd)})
 
     def test_a_squash_merge_is_found_by_its_lines(self):
         name = self.work("four lines", {"app.py": "\n".join(LINES) + "\n"})
@@ -598,10 +621,40 @@ class TestRead(unittest.TestCase):
                             ((header, '{"kind": "call_start", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "name": "pytest"}'), "a call needs an id"),
                             ((header, '{"kind": "call_end", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "id": "c", "files": "app.py"}'), "files is not a list of paths"),
                             ((header, '{"kind": "call_end", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "id": "c", "added": ["3fa9c1d2aa"]}'), "added is not a table of line fingerprints by file"),
+                            ((header, '{"kind": "message", "task": 5, "turn": 1, "at": "2026-01-01T00:00:00Z"}'), "task is not a name: 5"),
+                            ((header, '{"kind": "message", "task": "", "turn": 1, "at": "2026-01-01T00:00:00Z"}'), "task is not a name"),
+                            ((header, '{"kind": "message", "task": "t", "turn": "1", "at": "2026-01-01T00:00:00Z"}'), "turn is not a whole number: '1'"),
+                            ((header, '{"kind": "message", "task": "t", "turn": true, "at": "2026-01-01T00:00:00Z"}'), "turn is not a whole number"),
+                            ((header, '{"kind": "call_start", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "id": "c", "name": ["pytest"]}'), "a call's name is not a name"),
+                            ((header, '{"kind": "call_start", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "id": "c", "type": 3}'), "a call's type is not a name"),
                             # A commit is passed to git, so a value git could read as an option must never get that far.
                             ((header, '{"kind": "result", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "ready": true, "commit": "--output=/tmp/x"}'), "commit is not a commit's name")):
             with self.assertRaisesRegex(ValueError, said):
                 list(atkit.read(self.write(*lines)))
+
+    def test_a_last_line_that_is_still_being_written_is_left_out(self):
+        header = b'{"format": "atkit", "version": 1}\n'
+        line = '{"kind": "message", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "mode": "ést"}'.encode()
+        folder = Path(self.folder({}))
+
+        def read(content):
+            (folder / "t.jsonl").write_bytes(content)
+            return len(list(atkit.read(folder)))
+
+        # Wherever the line stops, in the middle of a character too, the whole lines before it are read.
+        self.assertEqual({read(header + line + b"\n" + line[:cut]) for cut in range(len(line))}, {1})
+        self.assertEqual({read(header[:cut]) for cut in range(len(header) - 1)}, {0})
+        # A last line that is whole counts, with its line feed or without.
+        self.assertEqual((read(header + line + b"\n" + line), read(header + line + b"\n" + line + b"\n"), read(header.strip())), (2, 2, 0))
+        # A broken line anywhere else is an error, and so is a last one that says it is whole.
+        for broken in (line[:20] + b"\n" + line, line[:20] + b"\n", b"\xff\xfe\n"):
+            with self.assertRaisesRegex(ValueError, "t.jsonl:2: not JSON"):
+                read(header + broken)
+
+    def test_a_time_can_have_any_number_of_digits(self):
+        for digits, microsecond in ((".5", 500000), (".1234", 123400), (".123456", 123456), (".123456789", 123456), ("", 0)):
+            event = events.checked({"kind": "message", "task": "t", "turn": 1, "at": f"2026-01-01T00:00:00{digits}Z"})
+            self.assertEqual(event["at"], datetime(2026, 1, 1, microsecond=microsecond, tzinfo=timezone.utc), digits)
 
     def test_a_kind_of_the_harness_s_own_passes_through_and_is_counted(self):
         folder = self.write('{"format": "atkit", "version": 1}',
@@ -1129,6 +1182,234 @@ class TestReport(unittest.TestCase):
         self.assertRegex(text, r"Work by its stage\s+3\n  moving\s+0\n  stuck\s+2\n  done\s+1\n")
         self.assertRegex(text, r"\nadd-retry    review\s+\d+\nrename-flag  working\s+\d+\n")
         self.assertRegex(text, r"command pytest\s+3\s+1\s+0\s+97\n")
+
+
+class TestWriter(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name) / "deep" / "events"
+
+    def test_what_is_written_is_what_is_read(self):
+        one = atkit.Writer(self.folder, "fix login")
+        before = datetime.now(timezone.utc)
+        one.write("call_start", 1, at(10), id="c1", type="tool", name="edit")
+        one.write("call_end", 1, "2026-01-01T08:00:11+08:00", id="c1", failed=False, **atkit.wrote({"app.py": ("old line of code\n", "new line of code\n")}))
+        one.write("result", 2, at(20), ready=True)
+        one.write("own-kind", 2, at(21), words="é \u2028", deep={"a": [1, None]})
+        one.write("message", 3)
+        read = list(atkit.read(self.folder))
+        self.assertEqual([(event["kind"], event["task"], event["turn"], event["at"]) for event in read[:4]],
+                         [("call_start", "fix login", 1, at(10)), ("call_end", "fix login", 1, at(11)), ("result", "fix login", 2, at(20)), ("own-kind", "fix login", 2, at(21))])
+        self.assertEqual((read[3]["words"], read[3]["deep"]), ("é \u2028", {"a": [1, None]}))
+        self.assertTrue(before <= read[4]["at"] <= datetime.now(timezone.utc))  # with no time given, it is this moment
+        # Every time is in UTC and ends in Z, as the format asks, whatever zone it was given in.
+        lines = one.path.read_text().splitlines()
+        self.assertEqual(json.loads(lines[0]), {"format": "atkit", "version": 1})
+        self.assertEqual(json.loads(lines[2])["at"], "2026-01-01T00:00:11Z")
+        self.assertEqual([found.files for found in atkit.results(atkit.read(self.folder))], [("app.py",)])
+        # Another writer of the task, as after a restart, goes on in the same file.
+        atkit.Writer(self.folder, "fix login").write("turn_end", 3, outcome="completed")
+        self.assertEqual((len(list(self.folder.iterdir())), len(list(atkit.read(self.folder)))), (1, 6))
+
+    def test_any_task_name_gives_one_safe_file_of_its_own(self):
+        names = ["../../outside", "/etc/hosts", "..", ".", "a/b", "a\\b", "a b", "a-b", "A", "a", "x" * 500, "x" * 499, "任务", "nul\x00", "CON", "half \ud83d"]
+        for name in names:
+            atkit.Writer(self.folder, name).write("message", 1)
+        files = list(self.folder.parent.parent.rglob("*.jsonl"))
+        self.assertEqual({file.parent for file in files}, {self.folder})
+        # On a disk that does not tell A from a, they are still two files.
+        self.assertEqual(len({file.name.lower() for file in files}), len(names))
+        self.assertTrue(all(len(file.name) < 70 for file in files))
+        self.assertEqual({event["task"] for event in atkit.read(self.folder)}, set(names))
+        for wrong in ("", None, 7):
+            with self.assertRaisesRegex(ValueError, "a task needs its name"):
+                atkit.Writer(self.folder, wrong)
+
+    def test_what_is_not_an_event_is_refused_and_nothing_is_written(self):
+        one = atkit.Writer(self.folder, "t")
+        refused = (lambda: one.write("result", 1, ready=True, commit="--output=/tmp/x"), lambda: one.write("call_end", 1), lambda: one.write("message", "1"),
+                   lambda: one.write("message", 1, "2026-01-01T00:00:00"), lambda: one.write("message", 1, datetime(2026, 1, 1)), lambda: one.write("message", 1, task="other"),
+                   lambda: one.write("usage", 1, cost=float("nan")), lambda: one.write("message", 1, words=object()), lambda: one.write(None, 1))
+        for number, call_it in enumerate(refused):
+            with self.assertRaises((ValueError, TypeError), msg=number):
+                call_it()
+        self.assertFalse(self.folder.exists())
+        one.write("message", 1)
+        whole = one.path.read_bytes()
+        for call_it in refused:
+            with self.assertRaises((ValueError, TypeError)):
+                call_it()
+        self.assertEqual(one.path.read_bytes(), whole)
+
+    def test_a_file_a_crash_left_unfinished_is_mended(self):
+        one = atkit.Writer(self.folder, "t")
+        one.write("message", 1)
+        one.write("message", 2)
+        whole = one.path.read_bytes()
+        last = whole.rstrip(b"\n").rpartition(b"\n")[2]
+        # A line that was cut short, in the middle of a character too, is taken off before the next is added.
+        for cut in (last[:1], last[:-1], last[:30] + "é".encode()[:1]):
+            one.path.write_bytes(whole + cut)
+            one.write("message", 3)
+            self.assertEqual([event["turn"] for event in atkit.read(self.folder)], [1, 2, 3], cut)
+            self.assertTrue(one.path.read_bytes().startswith(whole + b'{"kind": "message"'))
+        # A whole last line without its line feed is kept and ended. A file with no whole line starts over.
+        one.path.write_bytes(whole.rstrip(b"\n"))
+        one.write("message", 3)
+        self.assertEqual([event["turn"] for event in atkit.read(self.folder)], [1, 2, 3])
+        for start in (b"", b'{"format": "at'):
+            one.path.write_bytes(start)
+            one.write("message", 9)
+            self.assertEqual([event["turn"] for event in atkit.read(self.folder)], [9])
+        one.path.unlink()
+        one.write("message", 4)
+        self.assertEqual([event["turn"] for event in atkit.read(self.folder)], [4])
+
+    def test_threads_that_write_one_task_never_mix_their_lines(self):
+        # The moment in which two could meet is too short to hit by chance: one that finds a new file, or another's line
+        # half written, and mends it. So it is made longer here, and it is counted how many are in it at once.
+        ready, inside, met = writer.ready, [], []
+
+        def slowly(file):
+            met.append(len(inside))
+            inside.append(file)
+            time.sleep(0.001)
+            ready(file)
+            inside.remove(file)
+
+        self.addCleanup(setattr, writer, "ready", ready)
+        writer.ready = slowly
+
+        def work(number):
+            own = atkit.Writer(self.folder, "t")
+            for count in range(25):
+                own.write("note", number, words="x" * 20000, count=count)
+
+        threads = [threading.Thread(target=work, args=(number,)) for number in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        read = list(atkit.read(self.folder))
+        self.assertEqual(Counter(event["turn"] for event in read), {number: 25 for number in range(8)})
+        self.assertEqual({len(event["words"]) for event in read}, {20000})
+        self.assertEqual((len(met), set(met)), (200, {0}))
+
+    def test_what_a_call_changed_is_named_by_its_lines_and_never_their_text(self):
+        before, after = "".join(line + "\n" for line in LINES[:3]), "".join(line + "\n" for line in (LINES[2], "    " + LINES[0], LINES[3]))
+        fields = atkit.wrote({"app.py": (before, after), "new.py": (None, LINES[0]), "gone.py": (LINES[1], None)})
+        one = kept.fingerprint
+        # A line that only moved or was indented is neither added nor removed.
+        self.assertEqual(fields, {"wrote": True, "files": ["app.py", "new.py", "gone.py"],
+                                  "added": {"app.py": [one(LINES[3])], "new.py": [one(LINES[0])], "gone.py": []},
+                                  "removed": {"app.py": [one(LINES[1])], "new.py": [], "gone.py": [one(LINES[1])]}})
+        self.assertNotIn("compute", json.dumps(fields))
+        self.assertEqual(atkit.wrote({"two.py": (None, "\n".join(LINES))})["added"], {"two.py": sorted(map(one, LINES))})
+
+
+class TestOut(unittest.TestCase):
+    NOW = datetime(2026, 1, 9, 12, tzinfo=timezone.utc)
+
+    def tables(self):
+        results = [atkit.Result(f"t{number}", 2, at(number), "4f2a9c1" if number else None, {**GOOD, "again": "left alone"}, label, implied=not number, found=number == 1,
+                                files=("/home/someone/app.py",), repo="/home/someone/project")
+                   for number, label in enumerate(("kept", "kept", "not kept", "not clear"))]
+        standing = [atkit.Progress("t1", "review", at(0), "stuck"), atkit.Progress("t2", "working", at(60), "moving"), atkit.Progress("t3", "working", at(60), "moving"),
+                    atkit.Progress("t0", "merged", at(0), "done")]
+        called = {("command", "pytest"): {"runs": 3, "failed": 1, "nothing": 0, "seconds": 12.3456}}
+        return atkit.tables(results, standing, called, {"thinking": 4, "aside": 1}, self.NOW)
+
+    def test_the_four_tables(self):
+        made = self.tables()
+        self.assertEqual(list(made), ["summary", "results", "work", "calls"])
+        for name, table in made.items():
+            self.assertEqual((table["format"], table["version"], table["table"], table["made"]), ("atkit-report", 1, name, "2026-01-09T12:00:00Z"))
+        summary = made["summary"]
+        self.assertEqual(summary["results"], {"all": 4, "implied": 1, "commit_found": 1, "kept": 2, "not_kept": 1, "not_clear": 1})
+        self.assertEqual((summary["kept_share"]["value"], summary["kept_share"]["out_of"]), (66.7, 3))
+        self.assertTrue(summary["kept_share"]["low"] < 66.7 < summary["kept_share"]["high"])
+        self.assertEqual((summary["work"], summary["stuck_share"]["value"], summary["stuck_share"]["out_of"]), ({"moving": 2, "stuck": 1, "done": 1}, 33.3, 3))
+        self.assertEqual(summary["kinds_not_read"], {"aside": 1, "thinking": 4})
+        self.assertEqual(made["results"]["rows"][1], {"key": "t1|" + at(1).isoformat(), "task": "t1", "turn": 2, "at": "2026-01-01T00:00:01Z", "label": "kept", "implied": False,
+                                                      "commit": "4f2a9c1", "commit_found": True,
+                                                      "signals": {"check": "passed", "tests": "not weakened", "again": "left alone", "merged": "merged as it was", "follow_up": "none"}})
+        self.assertIsNone(made["results"]["rows"][0]["commit"])
+        self.assertEqual(made["work"]["rows"][0], {"task": "t1", "stage": "review", "since": "2026-01-01T00:00:00Z", "state": "stuck"})
+        self.assertEqual(made["calls"]["rows"], [{"type": "command", "name": "pytest", "runs": 3, "failed": 1, "found_nothing": 0, "seconds": 12.3}])
+        # No path is in any of them.
+        self.assertNotIn("someone", json.dumps(made))
+        self.assertNotIn("app.py", json.dumps(made))
+
+    def test_what_is_not_known_is_none_and_never_zero(self):
+        unknown = {"value": None, "low": None, "high": None, "out_of": 0}
+        summary = atkit.tables([])["summary"]
+        self.assertEqual((summary["kept_share"], summary["stuck_share"]), (unknown, unknown))
+        one = atkit.tables([atkit.Result("t", 1, at(0), None, {}, "not kept")])
+        self.assertEqual(one["summary"]["kept_share"], {"value": 0.0, "low": None, "high": None, "out_of": 1})  # this zero is known
+        self.assertEqual(set(one["results"]["rows"][0]["signals"].values()), {None})
+        made = datetime.fromisoformat(one["summary"]["made"].replace("Z", "+00:00"))
+        self.assertTrue(abs(datetime.now(timezone.utc) - made) < timedelta(minutes=1))
+
+    def test_every_table_is_saved_each_time_and_replaced_in_one_step(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name) / "deep" / "report"
+            out.save(folder, self.tables())
+            self.assertEqual({path.name for path in folder.iterdir()}, {"summary.json", "results.json", "work.json", "calls.json"})
+            self.assertEqual(json.loads((folder / "results.json").read_text()), self.tables()["results"])
+            # A run with nothing to say leaves no row of an older one, and a value JSON does not have leaves the old file whole.
+            out.save(folder, atkit.tables([], now=self.NOW))
+            self.assertEqual([json.loads((folder / f"{table}.json").read_text())["rows"] for table in ("results", "work", "calls")], [[], [], []])
+            with self.assertRaises(ValueError):
+                out.replace(folder / "calls.json", {"rows": [float("nan")]})
+            self.assertEqual(json.loads((folder / "calls.json").read_text())["rows"], [])
+            self.assertEqual(len(list(folder.iterdir())), 4)
+
+    def test_the_command_saves_what_it_prints(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder, printed = Path(name) / "new" / "report", io.StringIO()
+            with contextlib.redirect_stdout(printed):
+                self.assertEqual(cli.main(["report", str(EXAMPLES), "--out", str(folder)]), 0)
+            made = {path.stem: json.loads(path.read_text()) for path in folder.iterdir()}
+            counts = made["summary"]["results"]
+            self.assertRegex(printed.getvalue(), rf"ready\s+{counts['all']}\n  kept\s+{counts['kept']}\n  not kept\s+{counts['not_kept']}\n  not clear\s+{counts['not_clear']}\n")
+            self.assertEqual((counts["all"], made["summary"]["work"], len({table["made"] for table in made.values()})), (3, {"moving": 0, "stuck": 2, "done": 1}, 1))
+            self.assertEqual([row["name"] for row in made["calls"]["rows"]], ["pytest", "edit"])
+            self.assertEqual([row["task"] for row in made["work"]["rows"]], ["fix-date-parse", "add-retry", "rename-flag"])
+            # Without a folder named, nothing is saved. One that cannot be made is said at once, before the events are read.
+            (Path(name) / "file").write_text("")
+            said, read = io.StringIO(), events.read
+            self.addCleanup(setattr, events, "read", read)
+            events.read = lambda folder: self.fail("the events were read")
+            with contextlib.redirect_stderr(said), self.assertRaises(SystemExit) as stopped:
+                cli.main(["report", str(EXAMPLES), "--out", str(Path(name) / "file")])
+            self.assertEqual(stopped.exception.code, 2)
+            self.assertIn("atkit: error:", said.getvalue())
+            self.assertNotIn("Traceback", said.getvalue())
+
+
+class TestExamples(unittest.TestCase):
+    def run_example(self, name, *arguments):
+        argv, printed = sys.argv, io.StringIO()
+        self.addCleanup(setattr, sys, "argv", argv)
+        sys.argv = [name, *map(str, arguments)]
+        with contextlib.redirect_stdout(printed):
+            runpy.run_path(str(EXAMPLES.parent / name), run_name="__main__")
+        return printed.getvalue()
+
+    def test_a_small_harness_writes_events_and_a_host_reads_the_results(self):
+        with tempfile.TemporaryDirectory() as name:
+            written, report = Path(name) / "events", Path(name) / "report"
+            for _ in range(2):  # each run is a task of its own
+                self.assertIn("The events are in", self.run_example("small_harness.py", written))
+            text = self.run_example("host_app.py", written, report)
+            self.assertRegex(text, r"^2 results: 0 kept, 0 not kept, 2 not clear\nkept share: not known, of 0 decided\n")
+            self.assertEqual(len(re.findall(r"  add-greeting-\w+: not clear, check passed\n", text)), 2)
+            self.assertEqual(len(re.findall(r"  add-greeting-\w+: in review, moving\n", text)), 2)
+            self.assertNotIn("Hello", "".join(path.read_text() for path in written.iterdir()))
+            # A folder that is not there makes the command fail, and the host says so.
+            with self.assertRaisesRegex(SystemExit, "(?s)the report was not made: .*missing is not a folder"):
+                self.run_example("host_app.py", Path(name) / "missing", report)
 
 
 class TestPage(unittest.TestCase):

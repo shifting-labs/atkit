@@ -6,7 +6,7 @@ Where a harness names no stage, three are worked out from the repository: not co
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from atkit.kept import committed
+from atkit.kept import committed, ranged
 
 STUCK = timedelta(days=2)  # how long work may stay in one stage before it counts as stuck
 
@@ -60,6 +60,18 @@ def standing(results, now=None, after=STUCK):
             stage, since = "committed", committed(one.repo, one.commit) or one.at
         found.append(Progress(one.task, stage, since, "done" if stage == "merged" else "stuck" if now - since > after else "moving"))
     return sorted(found, key=lambda one: (one.since, one.task))
+
+
+def stuck_share(standing):
+    """The share of the work not done that is stuck, in percent, as (share, low, high). The pieces of work of one task
+    share its fate, so the range is drawn by task."""
+    by_task = {}
+    for one in standing:
+        if one.state != "done":
+            pair = by_task.setdefault(one.task, [0, 0])
+            pair[0] += one.state == "stuck"
+            pair[1] += 1
+    return ranged(list(by_task.values()))
 
 
 def progress(events, now=None, after=STUCK):

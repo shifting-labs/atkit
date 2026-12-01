@@ -87,6 +87,63 @@ for result in atkit.results(events, repo="."):
     print(result.task, result.label, result.signals)
 ```
 
+## Plug it into an agent service
+
+A service needs three things: it writes events as its agents work, runs one command, and reads four JSON files.
+
+**1. Write events.** A Python harness can use the writer:
+
+```python
+import atkit
+
+writer = atkit.Writer("events", "fix-login")        # one writer for each task, in one folder for them all
+writer.write("turn_start", 1, model="model-a")
+writer.write("call_start", 1, id="c1", type="tool", name="edit")
+writer.write("call_end", 1, id="c1", failed=False, **atkit.wrote({"app.py": (text_before, text_after)}))
+writer.write("call_start", 1, id="c2", type="command", name="pytest", check=True)
+writer.write("call_end", 1, id="c2", failed=False, wrote=False)
+writer.write("result", 1, ready=True, commit="4f2a9c1", repo="/path/to/repository")
+writer.write("stage", 1, stage="review")
+```
+
+`write` checks each event first. A wrong one raises an error and nothing is written, so a service that must not stop
+for it should catch `ValueError` and `TypeError`, and `OSError` for the disk. `wrote` turns the text before and after
+a change into line fingerprints, and none of the text is saved. One process writes a task at a time; its threads may
+share one.
+
+A service in another language writes the same lines itself, as [Events](#events) describes.
+
+**2. Run the report**, on demand or on a schedule:
+
+```sh
+atkit report events --out report
+```
+
+It ends with exit code 0 when all went well. Otherwise it says why on standard error, naming the file and the line of
+anything that is not an event.
+
+**3. Read the results.** The `report` folder then holds:
+
+| File | Holds |
+| --- | --- |
+| `summary.json` | The counts, the kept share and the stuck share with their ranges, and the kinds AtKit did not read |
+| `results.json` | One row for each result: its label, its signals and its commit |
+| `work.json` | One row for each piece of work: its stage, since when, and whether it is moving, stuck or done |
+| `calls.json` | One row for each program and tool: its runs, failures, searches that found nothing, and seconds |
+
+Each file says `"format": "atkit-report"`, its `version`, its `table`, and `made`, the time of the run. That time is
+the same in all four, so a host that reads files of two runs can see it and read them again. Every run writes all
+four and replaces each in one step. A number that is not known is `null` and never zero. No file holds a path.
+
+From Python, `atkit.tables(results, standing, called)` gives the same four tables without saving them.
+
+Two examples run all three steps:
+
+```sh
+python examples/small_harness.py events
+python examples/host_app.py events report
+```
+
 ## Events
 
 A harness writes one file for each task, one JSON object on each line. The first line names the format:
@@ -111,7 +168,20 @@ file, and a `result` may name its `repo`. The paths stay in the events on the ma
 A `call_start` may say whether it is a build or a test, with `"check": true` or `false`. Where it says nothing, the
 program's name decides.
 
-Agents differ, so a harness may also write kinds of its own, and any value for a call's `type`. AtKit passes them
+The fingerprint of a line is made the same way in every language:
+
+1. A line ends at a line feed (`\n`) and at nothing else.
+2. Take spaces, tabs, carriage returns, vertical tabs and form feeds off both its ends, and nothing else.
+3. Leave the line out when fewer than eight characters are left, counted as Unicode code points.
+4. Take the SHA-1 of what is left in UTF-8, and keep the first ten hexadecimal digits in lower case.
+
+The fingerprint of `alpha = compute(1)` is `d6923c8599`. It names a line and protects nothing. A path in `files`,
+`added` and `removed` is absolute, or from the repository's root.
+
+`task` is a text and `turn` a whole number. A harness may add to a file while AtKit reads it: a last line with no
+line feed yet that is not complete JSON is still being written, and is left out.
+
+Agents differ, so a harness may also write kinds of its own, and any text for a call's `type`. AtKit passes them
 through untouched and the report counts the kinds it did not read, so a misspelled kind shows up as a count.
 
 ## An agent's own logs
@@ -207,6 +277,7 @@ left out.
   wish reads as rework of the earlier one. AtKit cannot tell a new wish from a repair before the commit.
 - The search for a result's commit asks git once for each result, which is slow on a long history.
 - The local page has its first screen only, the check of the labels.
+- There is a writer for Python only. A service in another language writes the lines itself.
 - A commit is looked for in the week after a result, so work that was committed later reads as not committed.
 - The change check, experiments and the guard part are not started.
 

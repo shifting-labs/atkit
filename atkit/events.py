@@ -12,12 +12,14 @@ VERSION = 1
 KINDS = frozenset({"turn_start", "turn_end", "message", "call_start", "call_end", "ask", "answer", "usage", "result", "stage"})
 COMMON = ("kind", "task", "turn", "at")
 COMMIT = re.compile(r"[0-9a-fA-F]{7,64}")
+FRACTION = re.compile(r"\.(\d+)")  # of a second: some languages write nine digits, and Python before 3.11 reads only three or six
 
 
 def read(folder):
     """The events of every .jsonl file under a folder, as dicts with `at` as a datetime. They come one file at a time,
     each file's in the order of their times, so memory holds one task and never the whole history. ValueError names the
-    file and the line of anything that is not an event of this format; it is raised when that line is reached."""
+    file and the line of anything that is not an event of this format; it is raised when that line is reached. A last
+    line that is still being written is left out, because a harness may be adding to a file while it is read."""
     folder = Path(folder)
     if not folder.is_dir():
         raise ValueError(f"{folder} is not a folder")
@@ -28,10 +30,10 @@ def stream(folder):
     seen = set()  # task names only: a task in two files would be judged as two half tasks
     for path in sorted(folder.rglob("*.jsonl")):
         own = []
-        with path.open() as lines:
+        with path.open("rb") as lines:  # as bytes: the last line can end in the middle of a character
             first = True
             for number, line in enumerate(lines, 1):
-                if not line.strip():
+                if not line.strip() or unfinished(line):
                     continue
                 try:
                     value = parsed(line)
@@ -55,6 +57,18 @@ def stream(folder):
         yield from own
 
 
+def unfinished(line):
+    """Whether a line, as bytes, is still being written or was cut short: it has no line feed yet, as only a file's last
+    line can, and it is not complete JSON."""
+    if line.endswith(b"\n"):
+        return False
+    try:
+        json.loads(line)
+    except ValueError:
+        return True
+    return False
+
+
 def parsed(line):
     try:
         value = json.loads(line)
@@ -72,6 +86,13 @@ def checked(event):
         raise ValueError(f"missing {', '.join(missing)}")
     if not isinstance(event["kind"], str):
         raise ValueError(f"kind is not a name: {event['kind']!r}")
+    if not isinstance(event["task"], str) or not event["task"]:
+        raise ValueError(f"task is not a name: {event['task']!r}")
+    if not isinstance(event["turn"], int) or isinstance(event["turn"], bool):
+        raise ValueError(f"turn is not a whole number: {event['turn']!r}")
+    for name in ("type", "name"):
+        if event["kind"] == "call_start" and not isinstance(event.get(name), (str, type(None))):
+            raise ValueError(f"a call's {name} is not a name: {event[name]!r}")
     if event["kind"] in ("call_start", "call_end") and not isinstance(event.get("id"), str):
         raise ValueError("a call needs an id, to pair its start with its end")
     if event["kind"] == "stage" and not (isinstance(event.get("stage"), str) and event["stage"]):
@@ -89,7 +110,7 @@ def checked(event):
     if event["kind"] == "result" and event.get("commit") is not None and not (isinstance(event["commit"], str) and COMMIT.fullmatch(event["commit"])):
         raise ValueError(f"commit is not a commit's name: {event['commit']!r}")
     try:
-        at = datetime.fromisoformat(str(event["at"]).replace("Z", "+00:00"))
+        at = datetime.fromisoformat(FRACTION.sub(lambda found: "." + found[1][:6].ljust(6, "0"), str(event["at"])).replace("Z", "+00:00"))
     except ValueError:
         raise ValueError(f"at is not a time: {event['at']!r}") from None
     if at.tzinfo is None:

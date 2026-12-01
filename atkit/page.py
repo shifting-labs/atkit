@@ -11,6 +11,7 @@ import threading
 import webbrowser
 
 from atkit import labels
+from atkit.out import replace
 
 FILE = Path.home() / ".atkit" / "labels.json"
 BAR = 80  # the agreement, in percent, at which AtKit's labels count as matching a person's
@@ -34,14 +35,6 @@ def load(path):
     return saved
 
 
-def save(path, saved):
-    """Keep the sample and the answers, replacing the file in one step so that a stop in the middle loses nothing."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fresh = path.with_name(path.name + ".new")
-    fresh.write_text(json.dumps(saved, indent=2) + "\n")
-    fresh.replace(path)
-
-
 def decision(share, low, high):
     """What the check says of AtKit's labels. They match a person's when the whole range lies at the bar or over it,
     they do not when the whole range lies under it, and otherwise it is not clear."""
@@ -63,7 +56,7 @@ class Check:
         if not self.saved["drawn"]:
             self.saved["drawn"] = [one.key for one in labels.sample(self.results, size)]
             if self.saved["drawn"]:
-                save(self.path, self.saved)
+                replace(self.path, self.saved)
         by_key = {one.key: one for one in self.results}
         # A result of the sample that is not among those read now cannot be shown: it is counted, and left out.
         self.shown = [by_key[key] for key in self.saved["drawn"] if key in by_key]
@@ -90,7 +83,7 @@ class Check:
             raise ValueError("not an answer to a result of this sample")
         with self.lock:
             self.saved["labels"][key] = label
-            save(self.path, self.saved)
+            replace(self.path, self.saved)
             return sum(one.key not in self.saved["labels"] for one in self.shown)
 
     def result(self):

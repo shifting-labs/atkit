@@ -1,7 +1,7 @@
 """The atkit command. `atkit report FOLDER` labels every result the agent called ready and counts the labels. With no
 folder it reads the agent's own session logs, so the first report needs no setup. Where the events name the stages
 of the work, the report also says which work is moving and which is stuck, and where they name none it works the
-stages out from the repository. `atkit ui` opens AtKit's page on this
+stages out from the repository. `--out` saves the same report as JSON files, for a host that draws its own pages. `atkit ui` opens AtKit's page on this
 machine, where a person checks those labels against their own."""
 
 import argparse
@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 
-from atkit import claude_code, events, kept, page, stages, tally
+from atkit import claude_code, events, kept, out, page, stages, tally
 
 LABELS = ("kept", "not kept", "not clear")
 MOST = 12  # the programs and tools shown, the most runs first, and the stuck work shown, the longest stuck first
@@ -46,14 +46,7 @@ def report(results, others=None, called=None, standing=(), now=None):
     if standing:
         states = Counter(one.state for one in standing)
         lines += ["", f"{'Work by its stage':<34}{len(standing):>5}"] + [f"  {name:<32}{states[name]:>5}" for name in ("moving", "stuck", "done")]
-        # The pieces of work of one task share its fate, so the range is drawn by task over the work that is not done.
-        by_task = {}
-        for one in standing:
-            if one.state != "done":
-                pair = by_task.setdefault(one.task, [0, 0])
-                pair[0] += one.state == "stuck"
-                pair[1] += 1
-        value, low, high = kept.ranged(list(by_task.values()))
+        value, low, high = stages.stuck_share(standing)
         if value is not None:
             spread = f"({low:.0f} to {high:.0f})" if low is not None else "(too few or too alike for a range)"
             lines.append(f"  {'stuck share':<32}{value:>4.0f}%  {spread}, of the {states['moving'] + states['stuck']} not done")
@@ -88,6 +81,7 @@ def main(argv=None):
     shared.add_argument("--main", help="The branch a result has to reach (default: the repository's own default branch)")
     reporting = commands.add_parser("report", parents=[shared], help="Label every result the agent called ready, and count the labels")
     reporting.add_argument("--stuck", type=float, default=stages.STUCK.days, help="The days in one stage after which work counts as stuck (default: %(default)s)")
+    reporting.add_argument("--out", type=Path, help="A folder to save the report in too, as JSON files for another program to read")
     paging = commands.add_parser("ui", parents=[shared], help="Open AtKit's page on this machine, to check its labels against your own")
     paging.add_argument("--labels", type=Path, default=page.FILE, help="Where the sample and your answers are kept (default: %(default)s)")
     paging.add_argument("--port", type=int, default=0, help="The port on this machine to serve the page on (default: a free one)")
@@ -104,6 +98,8 @@ def main(argv=None):
             yield event
 
     try:
+        if args.command == "report" and args.out:
+            args.out.mkdir(parents=True, exist_ok=True)  # a folder that cannot be made is said before the long reading
         # Events go by one task at a time and only the results are kept, so a long history does not fill memory.
         source = events.read(args.events) if args.events else claude_code.read(days=args.days)
         if args.command == "ui":
@@ -115,11 +111,13 @@ def main(argv=None):
         else:
             # A task whose harness names its stages is one piece of work. For any other, each result is one, and its
             # stage is worked out from the repository.
-            after = timedelta(days=args.stuck)
+            after, now = timedelta(days=args.stuck), datetime.now(timezone.utc)  # one moment for the text and the files
             unnamed = [one for one in results if one.task not in moving.last]
-            standing = sorted([*moving.progress(after=after), *stages.standing(unnamed, after=after)], key=lambda one: (one.since, one.task))
-            print(report(results, others, called.table(), standing))
-    except ValueError as wrong:
+            standing = sorted([*moving.progress(now, after), *stages.standing(unnamed, now, after)], key=lambda one: (one.since, one.task))
+            if args.out:
+                out.save(args.out, out.tables(results, standing, called.table(), others, now))
+            print(report(results, others, called.table(), standing, now))
+    except (ValueError, OSError) as wrong:
         parser.error(str(wrong))
     return 0
 

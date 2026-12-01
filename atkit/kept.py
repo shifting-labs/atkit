@@ -66,16 +66,22 @@ def label(signals):
     return "not clear"
 
 
+def short(text):
+    """The first ten hexadecimal digits of a text's SHA-1. It names the text and protects nothing."""
+    return hashlib.sha1(text.encode(errors="replace"), usedforsecurity=False).hexdigest()[:10]
+
+
 def fingerprint(line):
     """A short name for a line's text, the same however the line is indented: enough to tell whether the line is still
-    there, and not enough to read it. None for a line too short to tell apart."""
-    text = line.strip()
-    return hashlib.sha1(text.encode()).hexdigest()[:10] if len(text) >= MIN else None
+    there, and not enough to read it. None for a line too short to tell apart. A harness in another language makes the
+    same fingerprints, so what is taken off a line's ends is spelled out here and not left to Python's own idea."""
+    text = line.strip(" \t\r\n\v\f")
+    return short(text) if len(text) >= MIN else None
 
 
 def prints(text):
-    """The fingerprints of the lines of a text that are long enough to follow."""
-    return {fingerprint(line) for line in text.splitlines()} - {None}
+    """The fingerprints of the lines of a text that are long enough to follow. A line ends at a line feed alone."""
+    return {fingerprint(line) for line in text.split("\n")} - {None}
 
 
 def is_check(start):
@@ -114,10 +120,11 @@ def follow_up(events, result):
 
 def git(repo, *arguments):
     try:
-        done = subprocess.run(["git", "-C", str(repo), *arguments], capture_output=True, text=True, errors="replace")
+        done = subprocess.run(["git", "-C", str(repo), *arguments], capture_output=True)
     except FileNotFoundError:
         raise ValueError("git is not installed, and reading a repository needs it") from None
-    return done.returncode, done.stdout
+    # Not as text: Python would read it in the machine's own encoding and end a line at a lone carriage return too.
+    return done.returncode, done.stdout.decode("utf-8", "replace")
 
 
 @lru_cache(maxsize=None)
@@ -172,7 +179,7 @@ def repository(lines, files, asked=None):
 def changed(repo, commit):
     """The lines a commit added and removed, as (path, sign, text). Nothing when the commit cannot be read."""
     path = ""
-    for line in git(repo, "show", "--format=", "--unified=0", commit)[1].splitlines():
+    for line in git(repo, "show", "--format=", "--unified=0", commit)[1].split("\n"):
         if line.startswith("diff --git "):
             path = line.rpartition(" b/")[2]
         elif line.startswith(("+", "-")) and not line.startswith(("+++", "---")):
