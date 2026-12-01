@@ -1,4 +1,4 @@
-"""Did a result hold up? Four signals read from the events and the repository's history, and one rule that turns them
+"""Was a result kept? Four signals read from the events and the repository's history, and one rule that turns them
 into a label. A signal is a sign for a person to read and not proof, so each is kept beside the label."""
 
 from collections import Counter, defaultdict
@@ -20,7 +20,7 @@ TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|(_test|\
 ASSERTS = re.compile(r"\bassert|\bexpect\(|\bshould\b")
 SKIPS = re.compile(r"@(pytest\.mark\.)?(skip|xfail)|@Disabled|@Ignore|\.skip\(|\bxit\(|\bt\.Skip\(")
 DRAWS, SEED = 2000, 1  # a fixed seed, so the same results always give the same range
-GOOD = {"check": "passed", "tests": "kept", "kept": "merged as it was"}  # with its lines left alone, these make a result held up
+GOOD = {"check": "passed", "tests": "not weakened", "merged": "merged as it was"}  # with its lines left alone, these make a result kept
 WINDOW = timedelta(days=7)  # how long after a result a commit of its files still counts as its commit
 # The share of a result's lines that has to be gone for it to count as reworked or rewritten. A fraction and not a
 # float, so that exactly a third is a third.
@@ -32,7 +32,7 @@ LOOK = 10  # how many later commits of a result's files are looked at for the on
 @dataclass(frozen=True)
 class Result:
     """One result the agent called ready, with its signals and its label. Four signals make the label: `check`, `tests`,
-    `again` and `kept`. `follow_up` is read only where no call names its lines or its files."""
+    `again` and `merged`. `follow_up` is read only where no call names its lines or its files."""
 
     task: str
     turn: int
@@ -56,13 +56,13 @@ class Result:
 
 def label(signals):
     """The rule: a strong bad sign decides first, then all four good signs, and every other result is not clear."""
-    if signals["kept"] in ("reverted", "reworked") or signals["again"] == "rewritten" or signals["check"] == "failed":
-        return "did not hold up"
+    if signals["merged"] in ("reverted", "reworked") or signals["again"] == "rewritten" or signals["check"] == "failed":
+        return "not kept"
     # Was the result's work left alone? Where no call names its lines or files, the only sign is whether the person
     # wrote again.
     untouched = signals["again"] == "left alone" or (signals["again"] == "not known" and signals["follow_up"] == "none")
     if untouched and all(signals[name] == good for name, good in GOOD.items()):
-        return "held up"
+        return "kept"
     return "not clear"
 
 
@@ -180,7 +180,7 @@ def changed(repo, commit):
 
 
 def tests(repo, commit):
-    """Tests kept: did the change remove or skip a test, or remove more assertions than it added in a test file?"""
+    """Tests not weakened: did the change remove or skip a test, or remove more assertions than it added in a test file?"""
     failed, deleted = git(repo, "show", "--format=", "--diff-filter=D", "--name-only", commit)
     if failed:
         return "not known"
@@ -193,7 +193,7 @@ def tests(repo, commit):
                 return "weakened"
             if ASSERTS.search(text):
                 balance[path] += 1 if sign == "+" else -1
-    return "weakened" if any(count < 0 for count in balance.values()) else "kept"
+    return "weakened" if any(count < 0 for count in balance.values()) else "not weakened"
 
 
 def added_by(repo, commit):
@@ -232,8 +232,8 @@ def default_branch(repo):
     return None
 
 
-def kept(repo, commit, main=None, lines=None, found=False):
-    """Kept in the repository: did the commit reach the main branch as it was? Without `main`, the repository's own
+def merged(repo, commit, main=None, lines=None, found=False):
+    """Merged as it was: did the commit reach the main branch as it was? Without `main`, the repository's own
     default branch is used. `lines` are the lines the result wrote, when its calls named them; `found` says that the
     commit is one a person made of the agent's work."""
     main = main or default_branch(str(repo))
@@ -310,7 +310,7 @@ def later_commit(repo, files, at, lines=None):
     return next((one for one in candidates if (missing(repo, one, lines) or 0) <= 1 - REWORKED), None)
 
 
-def held_up(events, repo=None, main=None):
+def results(events, repo=None, main=None):
     """Every result the agent called ready, labelled, one at a time. The events of a task must come together, as `read`
     gives them, so that memory holds one task and never all of them; ValueError when a task comes back after another.
     Without a repository, its own or `repo`, or for a result with no commit, the two signals that read the repository
@@ -358,18 +358,18 @@ def held_up(events, repo=None, main=None):
                 commit = later_commit(where, set(files or ()) | set(lines), result["at"], lines)
             readable = bool(where and commit)
             signals = {"check": check(own, result, counts), "tests": tests(where, commit) if readable else "not known", "again": again,
-                       "kept": kept(where, commit, main, lines, bool(found)) if readable else "not known", "follow_up": follow_up(own, result)}
+                       "merged": merged(where, commit, main, lines, bool(found)) if readable else "not known", "follow_up": follow_up(own, result)}
             yield Result(task, result["turn"], result["at"], commit, signals, label(signals), bool(result.get("implied")), bool(found and commit),
                          tuple(sorted(set(files or ()) | set(lines))), where)
 
 
 def share(results):
-    """The held-up share in percent, as (share, low, high): the results that held up over those that held up or did
+    """The kept share in percent, as (share, low, high): the results that kept over those that kept or did
     not. No decided result gives no share."""
     by_task = defaultdict(lambda: [0, 0])
     for result in results:
         if result.label != "not clear":
-            by_task[result.task][0] += result.label == "held up"
+            by_task[result.task][0] += result.label == "kept"
             by_task[result.task][1] += 1
     return ranged(list(by_task.values()))
 

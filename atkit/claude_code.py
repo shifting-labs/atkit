@@ -15,7 +15,7 @@ import shlex
 import time
 
 from atkit.events import checked
-from atkit.heldup import fingerprint, prints
+from atkit.kept import fingerprint, prints
 
 HOME = Path.home() / ".claude" / "projects"
 WRITERS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})

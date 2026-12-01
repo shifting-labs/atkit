@@ -66,7 +66,7 @@
   <section id="empty" hidden><p id="none"></p></section>
 
   <section id="label" hidden>
-    <p class="soft">AtKit calls each piece of your agent's work held up or not, by a rule. Here is a sample of that work. Say what you think of each piece, and at the end AtKit shows how often its rule agrees with you.</p>
+    <p class="soft">AtKit says of each piece of your agent's work whether it was kept or not, by a rule. Here is a sample of that work. Say what you think of each piece, and at the end AtKit shows how often its rule agrees with you.</p>
     <p class="soft small" id="gone" hidden></p>
     <div class="card" id="card" tabindex="-1">
       <dl>
@@ -78,10 +78,10 @@
         <dt id="next-name">You said next</dt><dd id="next"></dd>
       </dl>
     </div>
-    <p class="ask">Did this work hold up? <span class="soft">It held up if what the agent left was kept as it was. It did not if it was later fixed, redone, changed again or thrown away, even when it looked fine at first.</span></p>
+    <p class="ask">Was this work kept? <span class="soft">Kept means what the agent left stayed as it was. Not kept means it had to be fixed, redone or thrown away.</span></p>
     <div class="answers">
-      <button type="button" data-label="held up">Held up<kbd>H</kbd></button>
-      <button type="button" data-label="did not hold up">Did not hold up<kbd>N</kbd></button>
+      <button type="button" data-label="kept">Kept<kbd>K</kbd></button>
+      <button type="button" data-label="not kept">Not kept<kbd>N</kbd></button>
       <button type="button" data-label="not clear">Cannot tell<kbd>U</kbd></button>
       <button type="button" class="plain" id="back">Back</button>
     </div>
@@ -104,8 +104,8 @@
 <script nonce="{{nonce}}">
   const base = location.pathname.replace(/\/$/, "");
   const $ = (id) => document.getElementById(id);
-  const LABELS = ["held up", "did not hold up", "not clear"];
-  const KEYS = {h: "held up", n: "did not hold up", u: "not clear"};
+  const LABELS = ["kept", "not kept", "not clear"];
+  const KEYS = {k: "kept", n: "not kept", u: "not clear"};
   const VERDICTS = {
     "match": "AtKit's labels match yours.",
     "do not match": "AtKit's labels do not match yours.",
@@ -198,7 +198,7 @@
     row(pairs, ["AtKit's label", ...LABELS.map((label) => `You: ${label}`)], true);
     for (const mine of [...LABELS, "gone"]) {
       // AtKit draws only results it decided. The other two rows show up when a rule has changed since, or a result is gone.
-      if (!["held up", "did not hold up"].includes(mine) && !LABELS.some((theirs) => count(mine, theirs))) continue;
+      if (!["kept", "not kept"].includes(mine) && !LABELS.some((theirs) => count(mine, theirs))) continue;
       row(pairs, [mine === "gone" ? "not read now" : mine, ...LABELS.map((theirs) => count(mine, theirs))]);
     }
     const each = $("each");
@@ -208,7 +208,7 @@
       const entry = each.appendChild(document.createElement("li"));
       line(entry, `${item.when}: ${item.files.join(", ")}${item.more ? ` and ${item.more} more` : ""}`, "names");
       line(entry, `You: ${item.theirs}. AtKit: ${item.mine}${differs ? ", which differs." : "."}`, differs ? "differs" : "");
-      line(entry, `AtKit's signs: check ${item.signals.check}, tests ${item.signals.tests}, ${item.signals.again}, ${item.signals.kept}.`, "soft small");
+      line(entry, `AtKit's signs: check ${item.signals.check}, tests ${item.signals.tests}, ${item.signals.again}, ${item.signals.merged}.`, "soft small");
     }
     show("done");
   }

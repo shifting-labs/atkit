@@ -15,7 +15,7 @@ from pathlib import Path
 import atkit
 from atkit import claude_code
 
-ANSWERS = {"h": "held up", "n": "did not hold up", "u": "not clear"}
+ANSWERS = {"k": "kept", "n": "not kept", "u": "not clear"}
 
 
 def shown(one, said):
@@ -34,7 +34,7 @@ def main():
     parser.add_argument("--days", type=int, default=3, help="With no folder: the sessions changed in the last so many days")
     parser.add_argument("--answers", type=Path, default=Path("answers.json"), help="Where this host keeps the person's answers")
     args = parser.parse_args()
-    results = list(atkit.held_up(atkit.read(args.events) if args.events else claude_code.read(days=args.days)))
+    results = list(atkit.results(atkit.read(args.events) if args.events else claude_code.read(days=args.days)))
     given = json.loads(args.answers.read_text()) if args.answers.exists() else {}
     # ponytail: the sample is drawn again on every run, and is the same one while the results are the same. A host that
     # reads a growing history keeps the keys it drew.
@@ -43,7 +43,7 @@ def main():
         # What was said around a result is in the agent's log alone; a folder of events holds none of it.
         print(f"\nResult {number} of {len(todo)}\n" + shown(one, () if args.events else claude_code.said(one.task, one.turn)))
         try:
-            answer = input("held up (h), did not hold up (n), cannot tell (u), anything else stops: ").strip().lower()[:1]
+            answer = input("kept (k), not kept (n), cannot tell (u), anything else stops: ").strip().lower()[:1]
         except EOFError:
             answer = ""
         if answer not in ANSWERS:

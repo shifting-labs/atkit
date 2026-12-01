@@ -6,15 +6,15 @@ one under the result's `key`, so a rule can change and be scored again without l
 from collections import Counter, defaultdict
 import random
 
-from atkit.heldup import ranged
+from atkit.kept import ranged
 
 SIZE, SEED = 30, 1  # a fixed seed, so the same results always give the same sample
-DECIDED = ("held up", "did not hold up")
+DECIDED = ("kept", "not kept")
 GIVEN = (*DECIDED, "not clear")  # what a person may answer
 
 
 def sample(results, size=SIZE, seed=SEED):
-    """The results for a person to label: half from those AtKit calls held up and half from those it says did not, in
+    """The results for a person to label: half from those AtKit calls kept and half from those it says did not, in
     a mixed order, so the person cannot tell AtKit's label from where a result stands. A side with too few is made up
     from the other. Results AtKit could not decide are left out: there is no label of its own to check. A host shows
     a result without its label, its signals and its commit."""

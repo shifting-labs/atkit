@@ -1,7 +1,7 @@
 [project]
 name = "agent-test-kit"
 version = "0.0.1"
-description = "A test kit for coding agents: did the work they called ready hold up?"
+description = "A test kit for coding agents: was the work they called ready kept?"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []

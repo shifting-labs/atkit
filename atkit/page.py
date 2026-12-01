@@ -16,29 +16,29 @@ FILE = Path.home() / ".atkit" / "labels.json"
 BAR = 80  # the agreement, in percent, at which AtKit's labels count as matching a person's
 NAMED = 6  # the files named for a result
 MOST = 10_000  # the bytes the page may send in one answer
-SIGNALS = ("check", "tests", "again", "kept")
+SIGNALS = ("check", "tests", "again", "merged")
 
 
 def load(path):
     """The sample drawn and the answers given so far, as {"drawn": [keys], "labels": {key: label}}. A file that is not
     there yet gives an empty one; ValueError for a file in another shape."""
     try:
-        kept = json.loads(Path(path).read_text())
+        saved = json.loads(Path(path).read_text())
     except FileNotFoundError:
         return {"drawn": [], "labels": {}}
     except ValueError:
         raise ValueError(f"{path} is not a labels file") from None
-    if not (isinstance(kept, dict) and isinstance(kept.get("drawn"), list) and isinstance(kept.get("labels"), dict)
-            and all(label in labels.GIVEN for label in kept["labels"].values())):
+    if not (isinstance(saved, dict) and isinstance(saved.get("drawn"), list) and isinstance(saved.get("labels"), dict)
+            and all(label in labels.GIVEN for label in saved["labels"].values())):
         raise ValueError(f"{path} is not a labels file")
-    return kept
+    return saved
 
 
-def save(path, kept):
+def save(path, saved):
     """Keep the sample and the answers, replacing the file in one step so that a stop in the middle loses nothing."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fresh = path.with_name(path.name + ".new")
-    fresh.write_text(json.dumps(kept, indent=2) + "\n")
+    fresh.write_text(json.dumps(saved, indent=2) + "\n")
     fresh.replace(path)
 
 
@@ -53,21 +53,21 @@ def decision(share, low, high):
 
 
 class Check:
-    """The check of AtKit's labels by hand. The sample is drawn once and kept in a file with the person's answers, so the
+    """The check of AtKit's labels by hand. The sample is drawn once and saved in a file with the person's answers, so the
     person can stop and go on later, and a rule can change and be scored again without labelling again. The file holds
     each result's task, its time and the answer: no path and no text."""
 
     def __init__(self, results, path=FILE, said=None, size=labels.SIZE):
         self.results, self.path, self.lock = list(results), Path(path), threading.Lock()
-        self.kept = load(self.path)
-        if not self.kept["drawn"]:
-            self.kept["drawn"] = [one.key for one in labels.sample(self.results, size)]
-            if self.kept["drawn"]:
-                save(self.path, self.kept)
+        self.saved = load(self.path)
+        if not self.saved["drawn"]:
+            self.saved["drawn"] = [one.key for one in labels.sample(self.results, size)]
+            if self.saved["drawn"]:
+                save(self.path, self.saved)
         by_key = {one.key: one for one in self.results}
         # A result of the sample that is not among those read now cannot be shown: it is counted, and left out.
-        self.shown = [by_key[key] for key in self.kept["drawn"] if key in by_key]
-        # What was said around a result is read once, from the agent's log, and kept in memory alone.
+        self.shown = [by_key[key] for key in self.saved["drawn"] if key in by_key]
+        # What was said around a result is read once, from the agent's log, and saved in memory alone.
         self.said = {one.key: tuple(said(one.task, one.turn)) if said else () for one in self.shown}
 
     def told(self, one):
@@ -80,8 +80,8 @@ class Check:
         """The results to label and the answers given so far. Nothing AtKit made of a result is here: not its label,
         its signals or its commit."""
         asked = [{**self.told(one), **dict(zip(("asked", "answered", "next", "began"), self.said[one.key]))} for one in self.shown]
-        given = {one.key: self.kept["labels"][one.key] for one in self.shown if one.key in self.kept["labels"]}
-        return {"items": asked, "given": given, "gone": len(self.kept["drawn"]) - len(self.shown)}
+        given = {one.key: self.saved["labels"][one.key] for one in self.shown if one.key in self.saved["labels"]}
+        return {"items": asked, "given": given, "gone": len(self.saved["drawn"]) - len(self.shown)}
 
     def answer(self, key, label):
         """Keep one answer, and say how many results are left. ValueError for a result that is not shown or a label
@@ -89,14 +89,14 @@ class Check:
         if label not in labels.GIVEN or key not in self.said:
             raise ValueError("not an answer to a result of this sample")
         with self.lock:
-            self.kept["labels"][key] = label
-            save(self.path, self.kept)
-            return sum(one.key not in self.kept["labels"] for one in self.shown)
+            self.saved["labels"][key] = label
+            save(self.path, self.saved)
+            return sum(one.key not in self.saved["labels"] for one in self.shown)
 
     def result(self):
         """How the person's labels compare with AtKit's. None while a result shown has no answer, so that nothing AtKit
         made of a result is seen while there is still one to label."""
-        given = self.kept["labels"]
+        given = self.saved["labels"]
         if any(one.key not in given for one in self.shown):
             return None
         share, low, high, pairs = labels.agreement(self.results, given)

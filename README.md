@@ -1,7 +1,8 @@
 # AtKit
 
 AtKit is an agent test kit. A coding agent ends a task by calling its work ready. AtKit checks that claim against
-what happened next, and labels each result **held up**, **did not hold up** or **not clear**.
+what happened next, and labels each result **kept**, **not kept** or **not clear**. Kept means the work stayed as
+the agent left it. Not kept means it had to be fixed, redone or thrown away.
 
 It reads four signals, from the agent's events and the repository's history. No model is called, and nothing leaves
 the machine.
@@ -9,14 +10,13 @@ the machine.
 | Signal | Asks |
 | --- | --- |
 | Checked at the end | Did a build or a test pass after the last call that could write? |
-| Tests kept | Did the change remove or skip a test, or remove more assertions than it added in a test file? |
+| Tests not weakened | Did the change remove or skip a test, or remove more assertions than it added in a test file? |
 | Left alone | Were the lines the result wrote left alone for the rest of the task? Where calls name only their files: did a later call write one of them? Where they name neither: did the person send another message? |
-| Kept in the repository | Did the commit reach the main branch as it was, or was it reworked or reverted? |
+| Merged as it was | Did the commit reach the main branch as it was, or was it reworked or reverted? |
 
-A result did not hold up when its commit was reverted, when it was reworked or rewritten, or when its last check
-failed. Whether the person accepted the work at first is not the test: work that was accepted and then changed again
-did not hold up. It is reworked when a third or more of the lines it wrote are gone from its commit or from the main branch,
-and rewritten when a third or more of them are removed later in the same task. It held up when all four signals are
+A result is not kept when its commit was reverted, when it was reworked or rewritten, or when its last check
+failed. It is reworked when a third or more of the lines it wrote are gone from its commit or from the main branch,
+and rewritten when a third or more of them are removed later in the same task. It is kept when all four signals are
 good. Every other result is not clear. Each signal is printed beside the label, because a signal is a sign for a
 person to read and not proof.
 
@@ -37,7 +37,7 @@ atkit report examples/events
 atkit report examples/events --repo /path/to/repository
 ```
 
-Without `--repo` the two signals that read the repository are not known, so no result can be called held up.
+Without `--repo` the two signals that read the repository are not known, so no result can be called kept.
 A result has to reach the repository's own default branch, the remote's when there is one; `--main` names another.
 
 The report also lists every program and tool with its runs, its failures and its seconds. A search that found
@@ -50,7 +50,7 @@ From Python:
 import atkit
 
 events = atkit.read("examples/events")
-for result in atkit.held_up(events, repo="."):
+for result in atkit.results(events, repo="."):
     print(result.task, result.label, result.signals)
 ```
 
@@ -66,11 +66,11 @@ A harness writes one file for each task, one JSON object on each line. The first
 ```
 
 Every event has `kind`, `task`, `turn` and `at`, its time in UTC. The kinds are `turn_start`, `turn_end`, `message`,
-`call_start`, `call_end`, `ask`, `answer`, `usage` and `result`. The held-up check reads four of them: `call_start`,
+`call_start`, `call_end`, `ask`, `answer`, `usage` and `result`. The check reads four of them: `call_start`,
 `call_end`, `message` and `result`.
 
 A file holds one task, and a task one file. AtKit reads one file at a time and keeps only the results, so memory
-holds one task however long the history is. `atkit.read` and `atkit.held_up` both give their items one at a time.
+holds one task however long the history is. `atkit.read` and `atkit.results` both give their items one at a time.
 
 A `call_end` that wrote may list the `files` it wrote and the lines it `added` and `removed`, as fingerprints by
 file, and a `result` may name its `repo`. The paths stay in the events on the machine: no report prints them.
@@ -112,9 +112,9 @@ apart, because a found commit can hold more than the agent's work.
 Work often goes on in steps on the same files, so AtKit follows the lines and not the files. A line is known by a
 short fingerprint of its text, without its indentation: enough to tell whether it is still there, and not enough to
 read it. A line too short to tell apart, such as a lone brace, is not followed. Where calls name only their files, a
-later write to one of them counts as changed again, and such a result is neither called held up nor a failure.
+later write to one of them counts as changed again, and such a result is called neither kept nor not kept.
 
-The held-up share counts decided results only, and the report says how few of all the results those are. Read it
+The kept share counts decided results only, and the report says how few of all the results those are. Read it
 with care: none of these labels has been checked against a person's judgement yet, and a result whose lines were
 rewritten later in the same conversation may have been a step on the way and not a mistake.
 
@@ -129,7 +129,7 @@ atkit ui --days 3
 ```
 
 `atkit ui` opens AtKit's page in your browser. It shows 30 results one at a time, without AtKit's label, and you press
-Held up, Did not hold up or Cannot tell. Each answer is saved at once in `~/.atkit/labels.json`, so you can stop and
+Kept, Not kept or Cannot tell. Each answer is saved at once in `~/.atkit/labels.json`, so you can stop and
 come back; `--labels` names another file. When every result has an answer, the page shows how often you and AtKit
 agree, with a range, a count for every pair of labels, and each result with both labels and AtKit's signs. It says
 the labels match when the whole range lies at 80% or over, that they do not when it lies under, and otherwise that
@@ -144,15 +144,15 @@ no answer:
 ```python
 import atkit
 
-results = list(atkit.held_up(atkit.read("events"), repo="."))
+results = list(atkit.results(atkit.read("events"), repo="."))
 for result in atkit.sample(results):      # 30 results, half from each side, in a mixed order
     ...                                   # show it without its label, and keep the person's answer
-    given[result.key] = "held up"         # or "did not hold up", or "not clear"
+    given[result.key] = "kept"            # or "not kept", or "not clear"
 
 share, low, high, pairs = atkit.agreement(results, given)
 ```
 
-`sample` draws the same results every time, half from those AtKit calls held up and half from those it says did not.
+`sample` draws the same results every time, half from those AtKit calls kept and half from those it calls not kept.
 `agreement` gives the share of the results both decided on which the two agree, with a range drawn by task, and a
 count for every pair of labels. A result's `key` is its task and its time, so the answers outlive a change of the
 rule and can be scored again.

@@ -7,15 +7,15 @@ from collections import Counter
 from pathlib import Path
 import sys
 
-from atkit import claude_code, events, heldup, page, tally
+from atkit import claude_code, events, kept, page, tally
 
-LABELS = ("held up", "did not hold up", "not clear")
+LABELS = ("kept", "not kept", "not clear")
 MOST = 12  # the programs and tools shown, the most runs first
 DAYS = 14  # how far back the agent's own logs are read when no folder is named
 
 
 def report(results, others=None, called=None):
-    """The report as text: the counts, the held-up share with its range, one line for every result, the calls by
+    """The report as text: the counts, the kept share with its range, one line for every result, the calls by
     program and tool, and the events of kinds AtKit does not read, as {kind: count}."""
     counts = Counter(result.label for result in results)
     lines = ["AtKit report", "", f"{'Results the agent called ready':<34}{len(results):>5}"]
@@ -28,15 +28,15 @@ def report(results, others=None, called=None):
         if count:
             lines.append(f"  {name:<32}{count:>5}")
     lines += [f"  {name:<32}{counts[name]:>5}" for name in LABELS]
-    value, low, high = heldup.share(results)
+    value, low, high = kept.share(results)
     if value is not None:
         spread = f"({low:.0f} to {high:.0f})" if low is not None else "(too few or too alike for a range)"
         # The share counts decided results only, so it is said beside it how few of all the results those are.
-        decided = counts["held up"] + counts["did not hold up"]
-        lines.append(f"  {'held-up share':<32}{value:>4.0f}%  {spread}, of the {decided} decided out of {len(results)}")
+        decided = counts["kept"] + counts["not kept"]
+        lines.append(f"  {'kept share':<32}{value:>4.0f}%  {spread}, of the {decided} decided out of {len(results)}")
     if results:
         rows = [("Task", "Label", "Check", "Tests", "Files", "Repository", "Follow-up")]
-        rows += [(one.task, one.label, one.signals["check"], one.signals["tests"], one.signals["again"], one.signals["kept"], one.signals["follow_up"]) for one in results]
+        rows += [(one.task, one.label, one.signals["check"], one.signals["tests"], one.signals["again"], one.signals["merged"], one.signals["follow_up"]) for one in results]
         widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]))]
         lines += [""] + ["  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip() for row in rows]
     if called:
@@ -52,7 +52,7 @@ def report(results, others=None, called=None):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="atkit", description="A test kit for coding agents: did the work they called ready hold up?")
+    parser = argparse.ArgumentParser(prog="atkit", description="A test kit for coding agents: was the work they called ready kept?")
     commands = parser.add_subparsers(dest="command", required=True)
     shared = argparse.ArgumentParser(add_help=False)
     # ponytail: one reader so far. Pick among readers here once there is a second.
@@ -80,7 +80,7 @@ def main(argv=None):
         source = events.read(args.events) if args.events else claude_code.read(days=args.days)
         if args.command == "ui":
             print("Reading the results, which can take a few minutes on a long history.", file=sys.stderr)
-        results = list(heldup.held_up(counted(source), args.repo, args.main))
+        results = list(kept.results(counted(source), args.repo, args.main))
         if args.command == "ui":
             # What was said around a result is in the agent's log alone; a folder of events holds none of it.
             page.serve(page.Check(results, args.labels, None if args.events else claude_code.said), args.port)
