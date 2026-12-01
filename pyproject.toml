@@ -8,6 +8,10 @@ license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = []
 
+[project.urls]
+Repository = "https://github.com/shifting-labs/atkit"
+Issues = "https://github.com/shifting-labs/atkit/issues"
+
 [project.scripts]
 atkit = "atkit.cli:main"
 
