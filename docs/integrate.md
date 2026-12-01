@@ -1,5 +1,7 @@
 # Add AtKit to your agent service
 
+The files in `examples` are in the source and not in the package, so run what uses them from a copy of the source.
+
 A service needs three things: it writes events as its agents work, runs one command, and reads four JSON files.
 
 **1. Write events.** A Python harness can use the writer:

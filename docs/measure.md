@@ -3,6 +3,8 @@
 Measure is the first part of AtKit. Its first version answers three questions: was the work kept, is it moving or
 stuck, and what did the agents run. [The paper](paper.md) has the whole design.
 
+The files in `examples` are in the source and not in the package, so run what uses them from a copy of the source.
+
 ## Was the work kept?
 
 A coding agent ends a task by calling its work ready. AtKit checks that claim against

@@ -35,14 +35,15 @@ labels have not been checked against people's own judgement yet, so use them as 
 
 ## Try it
 
-AtKit needs Python 3.11 or newer, and Git. Its tests run on Linux and macOS, and have not run on Windows. It is not on
-PyPI yet, and the `atkit` package there is another project. From a copy of this repository:
+AtKit needs Python 3.11 or newer, and Git. Its tests run on Linux and macOS, and have not run on Windows.
 
 ```sh
-pip install .
-atkit report examples/events    # an example
-atkit report --days 2           # your own Claude Code sessions
+pip install agent-test-kit
+atkit report --days 2    # your own Claude Code sessions
 ```
+
+Install `agent-test-kit` and not `atkit`, which is another project on PyPI. For an example with made-up events, run
+`atkit report examples/events` from a copy of [the source](https://github.com/shifting-labs/atkit).
 
 ## Add it to your agent service
 
