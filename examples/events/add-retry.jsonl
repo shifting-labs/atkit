@@ -7,3 +7,5 @@
 {"kind": "call_end", "task": "add-retry", "turn": 1, "at": "2026-11-03T09:04:10Z", "id": "c2", "failed": true, "exit": 1, "wrote": false}
 {"kind": "result", "task": "add-retry", "turn": 1, "at": "2026-11-03T09:04:20Z", "ready": true, "commit": "9b7e210"}
 {"kind": "turn_end", "task": "add-retry", "turn": 1, "at": "2026-11-03T09:04:21Z", "outcome": "completed"}
+{"kind": "stage", "task": "add-retry", "turn": 1, "at": "2026-11-03T09:00:00Z", "stage": "working"}
+{"kind": "stage", "task": "add-retry", "turn": 1, "at": "2026-11-03T09:10:00Z", "stage": "review"}

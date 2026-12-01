@@ -33,6 +33,31 @@ One session can work in several repositories, so a result's repository is the on
 holds most of the lines it wrote. A second checkout kept in a folder the first one ignores is a repository of its
 own. The folder the work was asked in, or `--repo`, stands where no call names a file.
 
+## Moving or stuck
+
+Kept or not kept is asked of work that is finished. A second question is asked of work on its way: is it moving, or
+is it stuck?
+
+Work passes through stages, such as working, review, approved and merged. A harness writes a `stage` event each
+time the work enters one:
+
+```json
+{"kind": "stage", "task": "t1", "turn": 3, "at": "2026-11-29T10:05:00Z", "stage": "review"}
+{"kind": "stage", "task": "t1", "turn": 5, "at": "2026-11-30T09:00:00Z", "stage": "merged", "done": true}
+```
+
+AtKit reads the last of them for each task. The work is **done** when that event says the stage is its end,
+**moving** when it got to its stage in the last two days, and **stuck** when nothing has moved it since. The report
+counts the three, gives the stuck share of the work that is not done, and lists the stuck work with its stage and
+its days there. `--stuck` sets the days. A stage's name is the harness's own.
+
+```python
+for one in atkit.progress(atkit.read("examples/events")):
+    print(one.task, one.stage, one.state)
+```
+
+A task that names no stage is left out: where its work stands is not known. An agent's own logs name none.
+
 ## Try it
 
 ```sh
@@ -70,7 +95,7 @@ A harness writes one file for each task, one JSON object on each line. The first
 ```
 
 Every event has `kind`, `task`, `turn` and `at`, its time in UTC. The kinds are `turn_start`, `turn_end`, `message`,
-`call_start`, `call_end`, `ask`, `answer`, `usage` and `result`. The check reads four of them: `call_start`,
+`call_start`, `call_end`, `ask`, `answer`, `usage`, `result` and `stage`. The check reads four of them: `call_start`,
 `call_end`, `message` and `result`.
 
 A file holds one task, and a task one file. AtKit reads one file at a time and keeps only the results, so memory
@@ -178,6 +203,8 @@ left out.
   wish reads as rework of the earlier one. AtKit cannot tell a new wish from a repair before the commit.
 - The search for a result's commit asks git once for each result, which is slow on a long history.
 - The local page has its first screen only, the check of the labels.
+- Stages are read only where a harness writes them. Nothing is worked out from an agent's own logs or from git yet,
+  such as work that was never committed or never merged.
 - The change check, experiments and the guard part are not started.
 
 ## Tests

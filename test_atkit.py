@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 
 import atkit
-from atkit import claude_code, cli, kept, page
+from atkit import claude_code, cli, events, kept, page, stages
 
 START = datetime(2026, 1, 1, tzinfo=timezone.utc)
 EXAMPLES = Path(__file__).parent / "examples" / "events"
@@ -611,6 +611,63 @@ class TestShare(unittest.TestCase):
         self.assertEqual(atkit.share(self.results("not clear")), (None, None, None))
 
 
+def stage(seconds, name, task="t", **more):
+    return {"kind": "stage", "task": task, "turn": 1, "at": at(seconds), "stage": name, **more}
+
+
+class TestStages(unittest.TestCase):
+    DAY = 86400
+
+    def test_the_last_stage_says_where_the_work_stands(self):
+        events = [stage(0, "working", "a"), stage(50, "review", "a"), stage(0, "working", "b"), stage(90, "merged", "b", done=True), stage(10, "working", "c"),
+                  result(task="c"), *call("pytest", 20, 30, task="d")]
+        now = at(3 * self.DAY)
+        self.assertEqual(atkit.progress(events, now), [atkit.Progress("c", "working", at(10), "stuck"), atkit.Progress("a", "review", at(50), "stuck"),
+                                                       atkit.Progress("b", "merged", at(90), "done")])
+        # The last stage is the latest one, in whatever order the lines come, and of two at one moment the later line.
+        self.assertEqual([one.stage for one in atkit.progress([stage(50, "review"), stage(0, "working")], now)], ["review"])
+        self.assertEqual([one.stage for one in atkit.progress([stage(50, "review"), stage(50, "approved")], now)], ["approved"])
+        # A task that names no stage is not here: where its work stands is not known.
+        self.assertEqual(atkit.progress([result(), *call("pytest", 20, 30)], now), [])
+
+    def test_work_is_stuck_when_nothing_moved_it_for_two_days(self):
+        def state(now, **more):
+            return [one.state for one in atkit.progress([stage(100, "review")], at(now), **more)]
+
+        self.assertEqual((state(100 + 2 * self.DAY), state(101 + 2 * self.DAY), state(200)), (["moving"], ["stuck"], ["moving"]))
+        self.assertEqual((state(100 + 5 * self.DAY, after=timedelta(days=7)), state(160, after=timedelta(seconds=30))), (["moving"], ["stuck"]))
+        # Work at its end is done, however long ago it got there, and a move back starts the clock again.
+        self.assertEqual([one.state for one in atkit.progress([stage(100, "merged", done=True)], at(900 * self.DAY))], ["done"])
+        back = [stage(0, "review"), stage(4 * self.DAY, "working")]
+        self.assertEqual([(one.stage, one.state) for one in atkit.progress(back, at(5 * self.DAY))], [("working", "moving")])
+        self.assertEqual(stages.STUCK, timedelta(days=2))
+
+    def test_the_report_says_what_is_moving_and_what_is_stuck(self):
+        standing = [atkit.Progress("old-task", "review", at(0), "stuck"), atkit.Progress("b", "working", at(self.DAY), "stuck"), atkit.Progress("c", "review", at(4 * self.DAY), "moving"),
+                    atkit.Progress("d", "review", at(4 * self.DAY), "moving"), atkit.Progress("e", "merged", at(0), "done")]
+        text = cli.report([], standing=standing, now=at(5 * self.DAY + 100))
+        self.assertRegex(text, r"Work that names its stage\s+5\n  moving\s+2\n  stuck\s+2\n  done\s+1\n  stuck share\s+50%  \(\d+ to \d+\), of the 4 not done\n")
+        self.assertRegex(text, r"\nStuck work  Stage    Days there\nold-task    review            5\nb           working           4$")
+        # Nothing is said of stages where no task names one, and no table where nothing is stuck.
+        self.assertNotIn("stage", cli.report([]))
+        self.assertNotIn("Stuck work", cli.report([], standing=standing[2:]))
+        self.assertRegex(cli.report([], standing=standing[4:]), r"done\s+1$")
+
+    def test_the_days_that_make_work_stuck_are_a_setting(self):
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            self.assertEqual(cli.main(["report", str(EXAMPLES), "--stuck", "99999"]), 0)
+        self.assertRegex(printed.getvalue(), r"Work that names its stage\s+3\n  moving\s+2\n  stuck\s+0\n  done\s+1\n")
+        self.assertNotIn("Stuck work", printed.getvalue())
+
+    def test_a_stage_needs_its_name(self):
+        for wrong, why in (({}, "a stage needs its name"), ({"stage": ""}, "a stage needs its name"), ({"stage": 3}, "a stage needs its name"), ({"stage": "review", "done": "yes"}, "done is true or false")):
+            with self.assertRaisesRegex(ValueError, why):
+                events.checked({"kind": "stage", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", **wrong})
+        self.assertEqual(events.checked({"kind": "stage", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "stage": "review", "done": False})["stage"], "review")
+        self.assertIn("stage", events.KINDS)
+
+
 class TestLabels(unittest.TestCase):
     def results(self, held, not_held, unclear=0):
         names = ["kept"] * held + ["not kept"] * not_held + ["not clear"] * unclear
@@ -1016,6 +1073,9 @@ class TestReport(unittest.TestCase):
         self.assertRegex(text, r"add-retry\s+not kept\s+failed")
         self.assertRegex(text, r"rename-flag\s+not clear\s+none ran\s+not known\s+not known\s+not known\s+came")
         self.assertNotIn("does not read", text)
+        # The three tasks name their stages: one went all the way, and two have stood where they are since November.
+        self.assertRegex(text, r"Work that names its stage\s+3\n  moving\s+0\n  stuck\s+2\n  done\s+1\n")
+        self.assertRegex(text, r"\nadd-retry    review\s+\d+\nrename-flag  working\s+\d+\n")
         self.assertRegex(text, r"command pytest\s+3\s+1\s+0\s+97\n")
 
 

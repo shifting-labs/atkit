@@ -7,3 +7,7 @@
 {"kind": "call_end", "task": "fix-date-parse", "turn": 1, "at": "2026-11-02T09:02:07Z", "id": "c2", "failed": false, "exit": 0, "wrote": false}
 {"kind": "result", "task": "fix-date-parse", "turn": 1, "at": "2026-11-02T09:02:30Z", "ready": true, "commit": "4f2a9c1"}
 {"kind": "turn_end", "task": "fix-date-parse", "turn": 1, "at": "2026-11-02T09:02:31Z", "outcome": "completed"}
+{"kind": "stage", "task": "fix-date-parse", "turn": 1, "at": "2026-11-02T09:00:00Z", "stage": "working"}
+{"kind": "stage", "task": "fix-date-parse", "turn": 1, "at": "2026-11-02T09:05:00Z", "stage": "review"}
+{"kind": "stage", "task": "fix-date-parse", "turn": 1, "at": "2026-11-02T14:00:00Z", "stage": "approved"}
+{"kind": "stage", "task": "fix-date-parse", "turn": 1, "at": "2026-11-02T15:00:00Z", "stage": "merged", "done": true}

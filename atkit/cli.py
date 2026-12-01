@@ -1,22 +1,25 @@
 """The atkit command. `atkit report FOLDER` labels every result the agent called ready and counts the labels. With no
-folder it reads the agent's own session logs, so the first report needs no setup. `atkit ui` opens AtKit's page on this
+folder it reads the agent's own session logs, so the first report needs no setup. Where the events name the stages
+of the work, the report also says which work is moving and which is stuck. `atkit ui` opens AtKit's page on this
 machine, where a person checks those labels against their own."""
 
 import argparse
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 
-from atkit import claude_code, events, kept, page, tally
+from atkit import claude_code, events, kept, page, stages, tally
 
 LABELS = ("kept", "not kept", "not clear")
 MOST = 12  # the programs and tools shown, the most runs first
 DAYS = 14  # how far back the agent's own logs are read when no folder is named
 
 
-def report(results, others=None, called=None):
-    """The report as text: the counts, the kept share with its range, one line for every result, the calls by
-    program and tool, and the events of kinds AtKit does not read, as {kind: count}."""
+def report(results, others=None, called=None, standing=(), now=None):
+    """The report as text: the counts, the kept share with its range, one line for every result, the work by where it
+    stands (`standing`, a list of Progress), the calls by program and tool, and the events of kinds AtKit does not
+    read, as {kind: count}."""
     counts = Counter(result.label for result in results)
     lines = ["AtKit report", "", f"{'Results the agent called ready':<34}{len(results):>5}"]
     implied = sum(result.implied for result in results)
@@ -39,6 +42,20 @@ def report(results, others=None, called=None):
         rows += [(one.task, one.label, one.signals["check"], one.signals["tests"], one.signals["again"], one.signals["merged"], one.signals["follow_up"]) for one in results]
         widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]))]
         lines += [""] + ["  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip() for row in rows]
+    if standing:
+        states = Counter(one.state for one in standing)
+        lines += ["", f"{'Work that names its stage':<34}{len(standing):>5}"] + [f"  {name:<32}{states[name]:>5}" for name in ("moving", "stuck", "done")]
+        # Each task is one piece of work, so the range is drawn over the tasks that are not done.
+        value, low, high = kept.ranged([[one.state == "stuck", 1] for one in standing if one.state != "done"])
+        if value is not None:
+            spread = f"({low:.0f} to {high:.0f})" if low is not None else "(too few or too alike for a range)"
+            lines.append(f"  {'stuck share':<32}{value:>4.0f}%  {spread}, of the {states['moving'] + states['stuck']} not done")
+        stuck = [one for one in standing if one.state == "stuck"]
+        if stuck:
+            now = now or datetime.now(timezone.utc)
+            rows = [("Stuck work", "Stage", "Days there")] + [(one.task, one.stage, str((now - one.since).days)) for one in stuck]
+            widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]))]
+            lines += [""] + ["  ".join([row[0].ljust(widths[0]), row[1].ljust(widths[1]), row[2].rjust(widths[2])]) for row in rows]
     if called:
         rows = [("Calls", "Runs", "Failed", "Found nothing", "Seconds")]
         rows += [(f"{kind} {name}", str(row["runs"]), str(row["failed"]), str(row["nothing"]), f"{row['seconds']:.0f}") for (kind, name), row in list(called.items())[:MOST]]
@@ -60,12 +77,13 @@ def main(argv=None):
     shared.add_argument("--days", type=int, default=DAYS, help=f"With no folder: the sessions changed in the last so many days (default: {DAYS})")
     shared.add_argument("--repo", type=Path, help="The repository of results whose calls name no file; without one two signals are not known")
     shared.add_argument("--main", help="The branch a result has to reach (default: the repository's own default branch)")
-    commands.add_parser("report", parents=[shared], help="Label every result the agent called ready, and count the labels")
+    reporting = commands.add_parser("report", parents=[shared], help="Label every result the agent called ready, and count the labels")
+    reporting.add_argument("--stuck", type=float, default=stages.STUCK.days, help="The days in one stage after which work counts as stuck (default: %(default)s)")
     paging = commands.add_parser("ui", parents=[shared], help="Open AtKit's page on this machine, to check its labels against your own")
     paging.add_argument("--labels", type=Path, default=page.FILE, help="Where the sample and your answers are kept (default: %(default)s)")
     paging.add_argument("--port", type=int, default=0, help="The port on this machine to serve the page on (default: a free one)")
     args = parser.parse_args(argv)
-    others, called = Counter(), tally.Tally()
+    others, called, moving = Counter(), tally.Tally(), stages.Stages()
 
     def counted(stream):
         """The same events, with the calls and the kinds AtKit does not read counted on the way past."""
@@ -73,6 +91,7 @@ def main(argv=None):
             if event["kind"] not in events.KINDS:
                 others[event["kind"]] += 1
             called.add(event)
+            moving.add(event)
             yield event
 
     try:
@@ -85,7 +104,7 @@ def main(argv=None):
             # What was said around a result is in the agent's log alone; a folder of events holds none of it.
             page.serve(page.Check(results, args.labels, None if args.events else claude_code.said), args.port)
         else:
-            print(report(results, others, called.table()))
+            print(report(results, others, called.table(), list(moving.progress(after=timedelta(days=args.stuck)))))
     except ValueError as wrong:
         parser.error(str(wrong))
     return 0

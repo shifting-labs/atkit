@@ -9,7 +9,7 @@ import re
 VERSION = 1
 # The kinds AtKit reads. Agents differ, so a harness may write kinds of its own: they pass through the reader untouched,
 # and the report counts them, so a misspelled kind shows up as a count and is not read as nothing having happened.
-KINDS = frozenset({"turn_start", "turn_end", "message", "call_start", "call_end", "ask", "answer", "usage", "result"})
+KINDS = frozenset({"turn_start", "turn_end", "message", "call_start", "call_end", "ask", "answer", "usage", "result", "stage"})
 COMMON = ("kind", "task", "turn", "at")
 COMMIT = re.compile(r"[0-9a-fA-F]{7,64}")
 
@@ -74,6 +74,10 @@ def checked(event):
         raise ValueError(f"kind is not a name: {event['kind']!r}")
     if event["kind"] in ("call_start", "call_end") and not isinstance(event.get("id"), str):
         raise ValueError("a call needs an id, to pair its start with its end")
+    if event["kind"] == "stage" and not (isinstance(event.get("stage"), str) and event["stage"]):
+        raise ValueError("a stage needs its name")
+    if event["kind"] == "stage" and event.get("done") not in (None, True, False):
+        raise ValueError(f"done is true or false: {event['done']!r}")
     files = event.get("files")
     if files is not None and not (isinstance(files, list) and all(isinstance(path, str) for path in files)):
         raise ValueError("files is not a list of paths")

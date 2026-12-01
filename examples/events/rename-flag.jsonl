@@ -8,3 +8,4 @@
 {"kind": "result", "task": "rename-flag", "turn": 1, "at": "2026-11-04T09:02:20Z", "ready": true, "commit": "c03d5aa"}
 {"kind": "turn_end", "task": "rename-flag", "turn": 1, "at": "2026-11-04T09:02:21Z", "outcome": "completed"}
 {"kind": "message", "task": "rename-flag", "turn": 1, "at": "2026-11-04T09:10:00Z", "mode": "start"}
+{"kind": "stage", "task": "rename-flag", "turn": 1, "at": "2026-11-04T09:00:00Z", "stage": "working"}
