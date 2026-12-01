@@ -3,7 +3,7 @@ into a label. A signal is a sign for a person to read and not proof, so each is 
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from functools import lru_cache
 import hashlib
@@ -241,9 +241,10 @@ def default_branch(repo):
 
 def committed(repo, commit):
     """When a commit was made, or None when it cannot be read."""
-    failed, stamp = git(repo, "show", "--no-patch", "--format=%cI", commit + "^{commit}")
+    # As seconds and not as text: git writes UTC as Z, which Python before 3.11 does not read.
+    failed, seconds = git(repo, "show", "--no-patch", "--format=%ct", commit + "^{commit}")
     try:
-        return None if failed else datetime.fromisoformat(stamp.strip())
+        return None if failed else datetime.fromtimestamp(int(seconds), timezone.utc)
     except ValueError:
         return None
 

@@ -3,6 +3,8 @@ name = "agent-test-kit"
 version = "0.0.1"
 description = "A test kit for coding agents: was the work they called ready kept?"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = []
 
@@ -10,7 +12,7 @@ dependencies = []
 atkit = "atkit.cli:main"
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]

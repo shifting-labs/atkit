@@ -24,7 +24,7 @@ def load(path):
     """The sample drawn and the answers given so far, as {"drawn": [keys], "labels": {key: label}}. A file that is not
     there yet gives an empty one; ValueError for a file in another shape."""
     try:
-        saved = json.loads(Path(path).read_text())
+        saved = json.loads(Path(path).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {"drawn": [], "labels": {}}
     except ValueError:
@@ -171,7 +171,7 @@ def server(check, port=0):
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     httpd.daemon_threads = True
     httpd.check, httpd.token = check, secrets.token_urlsafe(16)
-    httpd.html = resources.files("atkit").joinpath("label.html").read_text()
+    httpd.html = resources.files("atkit").joinpath("label.html").read_text(encoding="utf-8")
     httpd.hosts = {f"{name}:{httpd.server_port}" for name in ("127.0.0.1", "localhost")}
     httpd.url = f"http://127.0.0.1:{httpd.server_port}/{httpd.token}/"
     return httpd

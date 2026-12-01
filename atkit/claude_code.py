@@ -1,4 +1,4 @@
-"""A reader for Claude Code's own session logs: it turns each session file into AtKit's events, one file at a time.
+"""A reader for Claude Code's own session logs: it turns each session into AtKit's events, one session at a time.
 
 Claude Code logs no "ready" claim. So the work a person asked for counts as one result, marked `implied`, where the
 agent last stopped by itself before the person wrote again or the session ended. A turn the harness starts by itself
@@ -8,6 +8,7 @@ and outcomes are taken: no prompt, no command line and no file content goes into
 `git commit` prints. `said` alone reads what was said, to show it back to the person who said it and keep it nowhere."""
 
 import glob
+import heapq
 import json
 from pathlib import Path
 import re
@@ -85,14 +86,28 @@ def read(folder=None, days=None):
 
 
 def stream(folder, since):
+    sessions = {}
     for path in sorted(folder.rglob("*.jsonl")):
-        if path.stat().st_mtime >= since:
-            yield from session(path)
+        sessions.setdefault(path.stem, []).append(path)
+    for task, paths in sessions.items():
+        if max(path.stat().st_mtime for path in paths) >= since:
+            yield from session(task, paths)
+
+
+def once(paths):
+    """The lines of a session, from all its files, each once and in the order of their times. A session that moves to
+    another folder can save its lines again, in the same file or in one in that folder, each with the name it had."""
+    seen = set()
+    for entry in heapq.merge(*map(entries, paths), key=lambda entry: str(entry["timestamp"])):
+        name = entry.get("uuid")
+        if name is None or name not in seen:
+            seen.add(name)
+            yield entry
 
 
 def entries(path):
     """The lines of a session file that belong to the main conversation, parsed."""
-    with path.open(errors="replace") as lines:
+    with path.open(encoding="utf-8", errors="replace") as lines:
         for line in lines:
             # A session file holds many other kinds of line, some very large. Only these two are worth parsing.
             if '"type":"user"' not in line and '"type":"assistant"' not in line:
@@ -105,12 +120,12 @@ def entries(path):
                 yield entry
 
 
-def copied(entry, path):
-    """Whether a line was copied into this file from another session. A session that is continued or forked starts a
-    new file with the old one's lines in it, each still naming the session that logged it. Reading those as this
-    session's would give the same work twice, so a line counts in its own session's file alone.
+def copied(entry, task):
+    """Whether a line of this session's files was copied there from another session. A session that is continued or
+    forked starts a new file with the old one's lines in it, each still naming the session that logged it. Reading
+    those as this session's would give the same work twice, so a line counts in its own session's files alone.
     ponytail: a copy whose own file is gone from the disk is not counted at all."""
-    return entry.get("sessionId") not in (None, path.stem)
+    return entry.get("sessionId") not in (None, task)
 
 
 def words(entry):
@@ -156,11 +171,10 @@ def said(task, turn, folder=None):
     had asked, the words the task began with, as when another session starts one. They are read from the session's
     own log only to be shown back to that person when they label a result by hand, and are kept nowhere. Each is None
     where the log holds none, and all are when the session is not found."""
-    path = next(Path(folder or HOME).rglob(glob.escape(task) + ".jsonl"), None)
     asked = answered = after = began = None
     turns = 0
-    for entry in entries(path) if path else ():
-        start, old = opening(entry), copied(entry, path)
+    for entry in once(sorted(Path(folder or HOME).rglob(glob.escape(task) + ".jsonl"))):
+        start, old = opening(entry), copied(entry, task)
         if start is None:
             if turns == turn and entry.get("type") == "assistant" and not old:
                 answered = words(entry) or answered  # the last of them closes the turn
@@ -179,9 +193,10 @@ def said(task, turn, folder=None):
     return tuple(" ".join(one.split())[:SHOWN] if one is not None else None for one in (asked, answered, after, None if asked else began))
 
 
-def session(path):
-    """The events of one session file. The file's name is the task, so a file holds one task whatever its lines say."""
-    task, turn, repo = path.stem, 0, None
+def session(task, paths):
+    """The events of one session, from all its files. Their name is the task, so they hold one task whatever their
+    lines say."""
+    turn, repo = 0, None
     wrote, commit, counted, calls = False, None, set(), {}
     running = set()  # the commands in the background whose outcome has not come yet
     ended = None  # when, in which turn and where the agent last stopped by itself; None while it is at work
@@ -195,8 +210,8 @@ def session(path):
             at, last, where = ended
             yield event("result", at, turn=last, ready=True, implied=True, **({"repo": where} if where else {}), **({"commit": commit} if commit else {}))
 
-    for entry in entries(path):
-        if copied(entry, path):
+    for entry in once(paths):
+        if copied(entry, task):
             continue
         at, message = entry["timestamp"], entry["message"]
         repo = entry.get("cwd") or repo

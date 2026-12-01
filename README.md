@@ -52,6 +52,8 @@ counts the three, gives the stuck share of the work that is not done, and lists 
 its days there. `--stuck` sets the days. A stage's name is the harness's own.
 
 ```python
+import atkit
+
 for one in atkit.progress(atkit.read("examples/events")):
     print(one.task, one.stage, one.state)
 ```
@@ -63,6 +65,21 @@ rewritten, reworked or reverted is no longer on its way, and of one that names n
 `atkit.standing(results)` gives the same list from Python.
 
 ## Try it
+
+AtKit needs Python 3.10 or newer, and Git. Its tests have run on macOS with Python 3.12 to 3.15. They have not run on
+Python 3.10 or 3.11, on Linux or on Windows.
+
+```sh
+pip install agent-test-kit
+atkit report --days 2
+```
+
+The package is `agent-test-kit` and its command is `atkit`. The package named `atkit` on PyPI is another project, so
+do not install that one.
+
+This first report reads Claude Code's own logs and needs no setup, as the section on an agent's own logs says.
+For another agent, name the folder of its events. The examples are in the source and not in the package, so run these
+from a copy of the source:
 
 ```sh
 pip install -e .
@@ -96,6 +113,7 @@ A service needs three things: it writes events as its agents work, runs one comm
 ```python
 import atkit
 
+text_before, text_after = "", "def login(name):\n    return find_user(name)\n"  # app.py before and after the change
 writer = atkit.Writer("events", "fix-login")        # one writer for each task, in one folder for them all
 writer.write("turn_start", 1, model="model-a")
 writer.write("call_start", 1, id="c1", type="tool", name="edit")
@@ -111,7 +129,7 @@ for it should catch `ValueError` and `TypeError`, and `OSError` for the disk. `w
 a change into line fingerprints, and none of the text is saved. One process writes a task at a time; its threads may
 share one.
 
-A service in another language writes the same lines itself, as [Events](#events) describes.
+A service in another language writes the same lines itself, as the Events section describes.
 
 **2. Run the report**, on demand or on a schedule:
 
@@ -203,7 +221,8 @@ The harness often starts a turn by itself, with a notice that a background job h
 Such a turn goes on with the same work and does not end it. Work that changed no file gives no result, nor does work
 the agent was still doing when you wrote. The files tell each result's repository, so `--repo` is not needed.
 
-A session that is continued or forked starts a new file with the old one's lines copied into it. Each line counts
+A session that is continued or forked starts a new file with the old one's lines copied into it. A session that
+moves to another folder can save its own lines again, in the same file or in one in that folder. Each line counts
 once, in the session that logged it, so the same work is not counted again.
 
 A build or a test sent to the background returns at once, before its outcome is known. Its call ends where the
@@ -251,6 +270,7 @@ no answer:
 import atkit
 
 results = list(atkit.results(atkit.read("events"), repo="."))
+given = {}
 for result in atkit.sample(results):      # 30 results, half from each side, in a mixed order
     ...                                   # show it without its label, and keep the person's answer
     given[result.key] = "kept"            # or "not kept", or "not clear"
@@ -269,7 +289,7 @@ what the person said next, read from the agent's log when it is shown. Where no 
 session starts a task, it gives the words the task began with. What the harness puts around a person's own words is
 left out.
 
-[examples/label_by_hand.py](examples/label_by_hand.py) is a small host of its own, in a terminal.
+In a copy of the source, `examples/label_by_hand.py` is a small host of its own, in a terminal.
 
 ## Not built yet
 
@@ -289,3 +309,7 @@ left out.
 ```sh
 python -m unittest
 ```
+
+## License
+
+AtKit is released under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).

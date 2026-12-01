@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -359,6 +360,11 @@ class TestRepository(unittest.TestCase):
         self.assertEqual(next(atkit.results([*mine, *wrote(200, "app.py", removed=LINES[:2])], repo=self.repo)).signals["again"], "left alone")
         self.assertEqual(kept.committed(self.repo, own), at(200))
         self.assertIsNone(kept.committed(self.repo, "0" * 40))
+
+    def test_a_commit_s_time_is_read_whatever_its_zone(self):
+        # Git can write a time in UTC with a Z, which Python before 3.11 does not read.
+        for date in ("2026-01-01T00:03:20+00:00", "2026-01-01T08:03:20+08:00", "2025-12-31T18:33:20-05:30"):
+            self.assertEqual(kept.committed(self.repo, self.commit(date, {"app.py": date}, date=date)), at(200), date)
 
     def test_a_commit_long_after_the_result_is_not_its_commit(self):
         self.commit("a month later", {"app.py": "def add(a, b):\n    return b + a\n"}, date="2026-02-01T00:00:00+00:00")
@@ -865,10 +871,11 @@ class TestClaudeCode(unittest.TestCase):
     def sessions(self, **files):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        (Path(folder.name) / "project").mkdir()
         for name, entries in files.items():
+            path = Path(folder.name) / "project" / f"{name}.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
             # Written as the agent writes them: compact, one object on a line.
-            (Path(folder.name) / "project" / f"{name}.jsonl").write_text("".join(json.dumps(entry, separators=(",", ":")) + "\n" for entry in entries))
+            path.write_text("".join(json.dumps(entry, separators=(",", ":")) + "\n" for entry in entries))
         return folder.name
 
     def read(self, *entries):
@@ -1166,17 +1173,49 @@ class TestClaudeCode(unittest.TestCase):
         self.assertEqual([(one.task, one.files) for one in atkit.results(claude_code.read(folder))], [("later", ("y",))])
         self.assertEqual(claude_code.said("later", 0, folder), ("please", "done", None, None))
         # A line that names no session is its file's own, as before.
-        self.assertFalse(claude_code.copied(prompt(0), Path("any.jsonl")))
+        self.assertFalse(claude_code.copied(prompt(0), "any"))
+
+    def test_a_line_counts_once_however_often_its_session_saved_it(self):
+        def named(*entries):
+            return [{**entry, "uuid": f"line at {entry['timestamp']}"} for entry in entries]
+
+        whole = named(*self.WORK, {**prompt(20), "message": {"role": "user", "content": "now the next part"}}, use(21, "d", "Edit", file_path="y"), back(22, "d"), done(23))
+        other = named(prompt(10), use(11, "e", "Edit", file_path="z"), back(12, "e"), done(13))
+        expected = self.read(*whole)
+        self.assertEqual([one.at for one in atkit.results(expected)], [at(7), at(23)])
+        # A log can save its lines again, as when the session moves to another folder.
+        self.assertEqual(self.read(*whole[:6], *({**entry, "cwd": "/another/place"} for entry in whole[2:6]), *whole[6:]), expected)
+        # A session's log can also lie in two folders: whole in both, in part in either, or with lines of its own in each.
+        for one, two in ((whole, whole), (whole, whole[:5]), (whole[:5], whole), (whole[:3] + whole[8:], whole[:8]), (whole[:8], whole[:3] + whole[8:])):
+            for between in ({}, {"b/s2": other}):
+                folder = self.sessions(**{"a/s1": one, **between, "c/s1": two})
+                events = list(claude_code.read(folder))
+                self.assertEqual([event for event in events if event["task"] == "s1"], expected)
+                self.assertEqual([one.task for one in atkit.results(events)], ["s1", "s1"] + ["s2"] * len(between))
+                self.assertEqual(claude_code.said("s1", 2, folder), ("now the next part", "done", None, None))
+        # A session is as new as the newest of its logs, and is then read from them all.
+        os.utime(Path(folder) / "project" / "a" / "s1.jsonl", (0, 0))
+        self.assertEqual([event for event in claude_code.read(folder, days=1) if event["task"] == "s1"], expected)
 
     def test_the_report_needs_no_folder(self):
         home = claude_code.HOME
         self.addCleanup(setattr, claude_code, "HOME", home)
         claude_code.HOME = Path(self.sessions(s1=self.WORK))
-        printed = io.StringIO()
-        with contextlib.redirect_stdout(printed):
-            self.assertEqual(cli.main(["report"]), 0)
+        printed, said = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(said):
+            self.assertEqual(cli.main(["report", "--days", "1"]), 0)
         self.assertRegex(printed.getvalue(), r"Results the agent called ready\s+1\n  implied, with no claim logged\s+1\n")
         self.assertRegex(printed.getvalue(), r"s1\s+not clear\s+passed")
+        # A long history takes a while, so it says what it is doing before it starts, and apart from the report.
+        self.assertIn("Reading the last day of Claude Code's logs.", said.getvalue())
+        # Where there are no such logs, it says what to do for another agent.
+        claude_code.HOME = claude_code.HOME / "none"
+        for command in ("report", "ui"):
+            said = io.StringIO()
+            with contextlib.redirect_stderr(said), self.assertRaises(SystemExit):
+                cli.main([command])
+            self.assertIn(f"there are no Claude Code logs in {claude_code.HOME}. For another agent, name the folder of its events: atkit {command} FOLDER", said.getvalue())
+            self.assertNotIn("Reading", said.getvalue())
 
 
 class TestReport(unittest.TestCase):
@@ -1191,6 +1230,15 @@ class TestReport(unittest.TestCase):
         self.assertRegex(text, r"kept share\s+50%  \(too few or too alike for a range\), of the 2 decided out of 4\n")
         self.assertRegex(text, r"t1\s+kept\s+passed\s+not weakened\s+left alone\s+merged as it was\s+none\n")
         self.assertRegex(text, r"t2\s+not clear\s+passed\s+not weakened\s+changed again\s+not known\s+none\n")
+
+    def test_a_name_the_terminal_cannot_show_does_not_stop_the_report(self):
+        with tempfile.TemporaryDirectory() as folder:
+            atkit.Writer(folder, "\u4efb\u52a1").write("result", 1, ready=True)
+            shown = io.TextIOWrapper(io.BytesIO(), encoding="latin-1")
+            with contextlib.redirect_stdout(shown):
+                self.assertEqual(cli.main(["report", folder]), 0)
+            shown.flush()
+            self.assertRegex(shown.buffer.getvalue().decode("latin-1"), r"\n\?\?    not clear")
 
     def test_the_example_report(self):
         printed = io.StringIO()
@@ -1412,6 +1460,20 @@ class TestOut(unittest.TestCase):
             self.assertNotIn("Traceback", said.getvalue())
 
 
+class TestText(unittest.TestCase):
+    def test_files_are_read_as_utf_8_whatever_the_machine_uses(self):
+        with tempfile.TemporaryDirectory() as name:
+            labels = Path(name) / "labels.json"
+            labels.write_text('{"drawn": [], "labels": {}}', encoding="utf-8")
+            (Path(name) / "s1.jsonl").write_text(json.dumps(prompt(0), separators=(",", ":")) + "\n", encoding="utf-8")
+            # Python can warn wherever the machine's own encoding would be used. Here that warning is an error.
+            code = ("import sys; from atkit import claude_code, page; print(len(list(claude_code.read(sys.argv[1])))); "
+                    "page.load(sys.argv[2]); page.server(None).server_close()")
+            done = subprocess.run([sys.executable, "-X", "warn_default_encoding", "-W", "error::EncodingWarning", "-c", code, name, str(labels)],
+                                  cwd=Path(__file__).parent, capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual((done.returncode, done.stdout.strip()), (0, "2"), done.stderr)
+
+
 class TestExamples(unittest.TestCase):
     def run_example(self, name, *arguments):
         argv, printed = sys.argv, io.StringIO()
@@ -1420,6 +1482,17 @@ class TestExamples(unittest.TestCase):
         with contextlib.redirect_stdout(printed):
             runpy.run_path(str(EXAMPLES.parent / name), run_name="__main__")
         return printed.getvalue()
+
+    def test_the_readme_s_python_runs_as_it_is_written(self):
+        root = Path(__file__).parent
+        blocks = re.findall(r"```python\n(.*?)```", (root / "README.md").read_text(encoding="utf-8"), re.DOTALL)
+        self.assertTrue(blocks)
+        for block in blocks:
+            with tempfile.TemporaryDirectory() as folder:
+                for name in ("examples/events", "events"):
+                    shutil.copytree(EXAMPLES, Path(folder) / name)
+                done = subprocess.run([sys.executable, "-c", block], cwd=folder, env={**os.environ, "PYTHONPATH": str(root)}, capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, f"{block}\n{done.stderr}")
 
     def test_a_small_harness_writes_events_and_a_host_reads_the_results(self):
         with tempfile.TemporaryDirectory() as name:

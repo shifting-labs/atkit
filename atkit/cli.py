@@ -86,6 +86,8 @@ def main(argv=None):
     paging.add_argument("--labels", type=Path, default=page.FILE, help="Where the sample and your answers are kept (default: %(default)s)")
     paging.add_argument("--port", type=int, default=0, help="The port on this machine to serve the page on (default: a free one)")
     args = parser.parse_args(argv)
+    if not args.events and not claude_code.HOME.is_dir():
+        parser.error(f"there are no Claude Code logs in {claude_code.HOME}. For another agent, name the folder of its events: atkit {args.command} FOLDER")
     others, called, moving = Counter(), tally.Tally(), stages.Stages()
 
     def counted(stream):
@@ -102,7 +104,10 @@ def main(argv=None):
             args.out.mkdir(parents=True, exist_ok=True)  # a folder that cannot be made is said before the long reading
         # Events go by one task at a time and only the results are kept, so a long history does not fill memory.
         source = events.read(args.events) if args.events else claude_code.read(days=args.days)
-        if args.command == "ui":
+        if not args.events:
+            print(f"Reading the last {'day' if args.days == 1 else f'{args.days} days'} of Claude Code's logs. This can take several minutes, and a smaller --days takes less.",
+                  file=sys.stderr, flush=True)
+        elif args.command == "ui":
             print("Reading the results, which can take a few minutes on a long history.", file=sys.stderr)
         results = list(kept.results(counted(source), args.repo, args.main))
         if args.command == "ui":
@@ -116,7 +121,9 @@ def main(argv=None):
             standing = sorted([*moving.progress(now, after), *stages.standing(unnamed, now, after)], key=lambda one: (one.since, one.task))
             if args.out:
                 out.save(args.out, out.tables(results, standing, called.table(), others, now))
-            print(report(results, others, called.table(), standing, now))
+            # A task's name can hold what the terminal cannot show, and that must not stop the report.
+            shown = sys.stdout.encoding or "utf-8"
+            print(report(results, others, called.table(), standing, now).encode(shown, "replace").decode(shown))
     except (ValueError, OSError) as wrong:
         parser.error(str(wrong))
     return 0
