@@ -1482,9 +1482,10 @@ class TestExamples(unittest.TestCase):
             runpy.run_path(str(EXAMPLES.parent / name), run_name="__main__")
         return printed.getvalue()
 
-    def test_the_readme_s_python_runs_as_it_is_written(self):
+    def test_the_python_in_the_docs_runs_as_it_is_written(self):
         root = Path(__file__).parent
-        blocks = re.findall(r"```python\n(.*?)```", (root / "README.md").read_text(encoding="utf-8"), re.DOTALL)
+        pages = [root / "README.md", *sorted((root / "docs").glob("*.md"))]
+        blocks = [block for page in pages for block in re.findall(r"```python\n(.*?)```", page.read_text(encoding="utf-8"), re.DOTALL)]
         self.assertTrue(blocks)
         for block in blocks:
             with tempfile.TemporaryDirectory() as folder:

@@ -71,7 +71,7 @@ def report(results, others=None, called=None, standing=(), now=None):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="atkit", description="A test kit for coding agents: was the work they called ready kept?")
+    parser = argparse.ArgumentParser(prog="atkit", description="An agent test kit: test coding agents on the work they really did.")
     commands = parser.add_subparsers(dest="command", required=True)
     shared = argparse.ArgumentParser(add_help=False)
     # ponytail: one reader so far. Pick among readers here once there is a second.
