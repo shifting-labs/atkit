@@ -299,18 +299,57 @@ class TestRepository(unittest.TestCase):
         self.assertEqual(kept.merged(self.repo, name), "not merged yet")
         self.commit("squashed with another change", {"app.py": "\n".join(LINES) + "\n", "notes.txt": "x\n"})
         self.assertEqual(kept.merged(self.repo, name), "merged as it was")
-        self.commit("half of it rewritten", {"app.py": "\n".join(LINES[:2]) + "\nsomething else here\nand another line\n"})
+        # The branch is read as it stood when the work arrived. What is rewritten there later is new work.
+        self.commit("half of it rewritten later", {"app.py": "\n".join(LINES[:2]) + "\nsomething else here\nand another line\n"})
+        self.assertEqual(kept.merged(self.repo, name), "merged as it was")
+
+    def test_a_squash_merge_that_changed_the_work_is_reworked(self):
+        name = self.work("four lines", {"app.py": "\n".join(LINES) + "\n"})
+        # Someone else's change to the file comes first and holds none of the work: it is not where the work arrived.
+        self.commit("another change to the file", {"app.py": "nothing of the agent's here\n"})
+        self.assertEqual(kept.merged(self.repo, name), "not merged yet")
+        self.commit("squashed, with half of it changed", {"app.py": "\n".join(LINES[:2]) + "\nsomething else here\nand another line\n"})
         self.assertEqual(kept.merged(self.repo, name), "reworked")
+        self.commit("the rest put back later", {"app.py": "\n".join(LINES) + "\n"})
+        self.assertEqual(kept.merged(self.repo, name), "reworked")
+
+    def test_lines_that_were_on_the_main_branch_before_the_work_are_not_its_arrival(self):
+        self.commit("an old version with these lines", {"app.py": "\n".join(LINES) + "\n"}, date="2025-12-15T00:00:00+00:00")
+        self.commit("the lines taken out", {"app.py": "def add(a, b):\n    return a + b\n"}, date="2025-12-20T00:00:00+00:00")
+        name = self.work("the lines written again", {"app.py": "\n".join(LINES) + "\n"})
+        self.assertEqual(kept.merged(self.repo, name), "not merged yet")
+
+    def test_a_change_after_the_work_s_commit_is_new_work(self):
+        self.commit("the person commits it as it was", {"app.py": "\n".join(LINES[:3]) + "\n"}, date="2026-01-01T01:00:00+00:00")
+        events = self.named(*LINES[:3])
+        # Rewritten two hours on, after the commit an hour on: the first work was kept, and this is new work.
+        (after,) = atkit.results([*events, *wrote(7200, "app.py", removed=LINES[:2])], repo=self.repo)
+        self.assertEqual((after.found, after.signals["again"], after.label), (True, "left alone", "kept"))
+        # Rewritten before it was committed: the work did not stay as the agent left it.
+        (before,) = atkit.results([*events, *wrote(200, "app.py", removed=LINES[:2])], repo=self.repo)
+        self.assertEqual((before.found, before.signals["again"], before.label), (True, "rewritten", "not kept"))
+        # The same holds for a commit the agent made itself, and to the very second of the commit.
+        own = self.commit("the agent's own commit", {"app.py": "\n".join(LINES[:3]) + "\n# more\n"}, date="2026-01-01T00:03:20+00:00")
+        mine = [*wrote(10, "app.py", LINES[:3]), *call("pytest", 20, 30, failed=False), result(commit=own)]
+        # (A write that starts at second 199 ends at second 200, the second of the commit.)
+        self.assertEqual(next(atkit.results([*mine, *wrote(199, "app.py", removed=LINES[:2])], repo=self.repo)).signals["again"], "rewritten")
+        self.assertEqual(next(atkit.results([*mine, *wrote(200, "app.py", removed=LINES[:2])], repo=self.repo)).signals["again"], "left alone")
+        self.assertEqual(kept.committed(self.repo, own), at(200))
+        self.assertIsNone(kept.committed(self.repo, "0" * 40))
 
     def test_a_commit_long_after_the_result_is_not_its_commit(self):
         self.commit("a month later", {"app.py": "def add(a, b):\n    return b + a\n"}, date="2026-02-01T00:00:00+00:00")
         (one,) = atkit.results(self.uncommitted("app.py"), repo=self.repo)
         self.assertEqual((one.commit, one.found, one.label), (None, False, "not clear"))
 
-    def test_a_result_whose_files_were_changed_again_is_flagged_and_not_tied(self):
-        self.commit("the later state", {"app.py": "def add(a, b):\n    return b + a\n"}, date="2026-01-01T01:00:00+00:00")
+    def test_a_result_whose_files_were_changed_again_before_its_commit_is_flagged(self):
+        later = self.commit("the later state", {"app.py": "def add(a, b):\n    return b + a\n"}, date="2026-01-01T01:00:00+00:00")
         (again,) = atkit.results(self.uncommitted("app.py", later=["app.py"]), repo=self.repo)
-        self.assertEqual((again.signals["again"], again.commit, again.found, again.label), ("changed again", None, False, "not clear"))
+        self.assertEqual((again.signals["again"], again.commit, again.found, again.label), ("changed again", later, True, "not clear"))
+        # A write to the same file after that commit is new work.
+        after = call("edit9", 7200, 7201, wrote=True)
+        after[1]["files"] = ["app.py"]
+        self.assertEqual(next(atkit.results([*self.uncommitted("app.py"), *after], repo=self.repo)).signals["again"], "left alone")
         (other,) = atkit.results(self.uncommitted("app.py", later=["notes.txt"]), repo=self.repo)
         self.assertEqual((other.signals["again"], other.found), ("left alone", True))
         # With no call naming its files, nothing can be said about them.

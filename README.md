@@ -16,8 +16,12 @@ the machine.
 
 A result is not kept when its commit was reverted, when it was reworked or rewritten, or when its last check
 failed. It is reworked when a third or more of the lines it wrote are gone from its commit or from the main branch,
-and rewritten when a third or more of them are removed later in the same task. It is kept when all four signals are
-good. Every other result is not clear. Each signal is printed beside the label, because a signal is a sign for a
+and rewritten when a third or more of them are removed later in the same task, before its commit. It is kept when
+all four signals are good.
+
+Only what happened before the work was accepted counts against it. Work is accepted when it is committed, and then
+when it reaches the main branch. A change made after that is new work: the lines are followed up to the work's
+commit, and the main branch is read as it stood when the work arrived there, not as it stands now. Every other result is not clear. Each signal is printed beside the label, because a signal is a sign for a
 person to read and not proof.
 
 An agent also writes notes and scratch files that lie in no repository, or in a folder their repository ignores.
@@ -170,6 +174,8 @@ left out.
 - No one has labelled a sample yet, so how often AtKit's labels match a person's own is not known.
 - A write made by a shell command names no file and no line.
 - A commit the agent made itself during the work is seen only when the command that made it starts with `git`.
+- Where several turns of work are committed together, a later turn that changes an earlier one's lines for a new
+  wish reads as rework of the earlier one. AtKit cannot tell a new wish from a repair before the commit.
 - The search for a result's commit asks git once for each result, which is slow on a long history.
 - The local page has its first screen only, the check of the labels.
 - The change check, experiments and the guard part are not started.

@@ -232,6 +232,24 @@ def default_branch(repo):
     return None
 
 
+def committed(repo, commit):
+    """When a commit was made, or None when it cannot be read."""
+    failed, stamp = git(repo, "show", "--no-patch", "--format=%cI", commit + "^{commit}")
+    try:
+        return None if failed else datetime.fromisoformat(stamp.strip())
+    except ValueError:
+        return None
+
+
+def arrived(repo, main, since, lines):
+    """The commit with which a piece of work reached the main branch when no commit of that name is there, as after a
+    squash merge: the first one on the branch, made at `since` or later, that touches the work's files and holds more
+    than a third of its lines. None when there is none yet. ponytail: the first LOOK commits are looked at."""
+    names = sorted(name for name in (inside(repo, path) for path in lines) if name is not None)
+    failed, commits = git(repo, "log", main, "--format=%H", f"--since={since.isoformat()}", "--", *names) if names and since else (1, "")
+    return next((one for one in ([] if failed else commits.split()[::-1][:LOOK]) if (missing(repo, one, lines) or 0) <= 1 - REWORKED), None)
+
+
 def merged(repo, commit, main=None, lines=None, found=False):
     """Merged as it was: did the commit reach the main branch as it was? Without `main`, the repository's own
     default branch is used. `lines` are the lines the result wrote, when its calls named them; `found` says that the
@@ -253,12 +271,12 @@ def merged(repo, commit, main=None, lines=None, found=False):
     if git(repo, "cherry", main, name, name + "^")[1].startswith("-"):
         return "merged as it was"
     # A squash merge, or a merge that changed the work, leaves no commit to find on the main branch. So the lines are
-    # followed there. ponytail: the main branch as it stands now is read, so work changed long after its merge can read
-    # as reworked; read the branch as it stood at the merge when that shows up.
-    gone = missing(repo, main, lines or added_by(repo, name))
-    if gone is None or gone > 1 - REWORKED:
+    # looked for there, in the branch as it stood when the work arrived: a change made after that is new work.
+    wanted = lines or added_by(repo, name)
+    there = arrived(repo, main, committed(repo, name), wanted)
+    if there is None:
         return "not merged yet"
-    return "reworked" if gone >= REWORKED else "merged as it was"
+    return "reworked" if (missing(repo, there, wanted) or 0) >= REWORKED else "merged as it was"
 
 
 def written(events, after, until):
@@ -281,11 +299,12 @@ def lines_of(events, after, until):
     return {path: found for path, found in lines.items() if found}
 
 
-def rewritten(events, at, lines):
-    """The share of a result's lines that later calls of the task took out and did not put back."""
+def rewritten(events, at, lines, until=None):
+    """The share of a result's lines that later calls of the task took out and did not put back, up to `until`: the
+    time the work was committed, after which a change is new work."""
     alive = {path: set(found) for path, found in lines.items()}
     for event in events:
-        if event["kind"] == "call_end" and event["at"] > at:
+        if event["kind"] == "call_end" and event["at"] > at and (until is None or event["at"] <= until):
             for path, removed in (event.get("removed") or {}).items():
                 if path in alive:
                     alive[path] -= set(removed)
@@ -343,20 +362,23 @@ def results(events, repo=None, main=None):
                 # agent made itself stays a result whatever it wrote.
                 if result.get("implied") and named and not files and not lines:
                     continue
-            # Work often goes on in steps on the same files, so the lines are followed where they are known.
-            if lines:
-                again = "rewritten" if rewritten(own, result["at"], lines) >= REWORKED else "left alone"
-            elif files is not None:
-                later = any(event["kind"] == "call_end" and event["at"] > result["at"] and files & set(event.get("files") or ()) for event in own)
-                again = "changed again" if later else "left alone"
-            else:
-                again = "not known"
-            # A person often commits the agent's work later. Work that was changed again is not tied to a commit, because
-            # the commit holds the later state.
-            found = not commit and bool(where) and again == "left alone"
+            # A person often commits the agent's work later.
+            found = not commit and bool(where)
             if found:
                 commit = later_commit(where, set(files or ()) | set(lines), result["at"], lines)
             readable = bool(where and commit)
+            # Work is accepted when it is committed. What is changed after that is new work, so the result's lines and
+            # files are followed up to its commit, and to the end of the task where it has none.
+            until = committed(where, commit) if readable else None
+            # Work often goes on in steps on the same files, so the lines are followed where they are known.
+            if lines:
+                again = "rewritten" if rewritten(own, result["at"], lines, until) >= REWORKED else "left alone"
+            elif files is not None:
+                later = any(event["kind"] == "call_end" and result["at"] < event["at"] and (until is None or event["at"] <= until) and files & set(event.get("files") or ())
+                            for event in own)
+                again = "changed again" if later else "left alone"
+            else:
+                again = "not known"
             signals = {"check": check(own, result, counts), "tests": tests(where, commit) if readable else "not known", "again": again,
                        "merged": merged(where, commit, main, lines, bool(found)) if readable else "not known", "follow_up": follow_up(own, result)}
             yield Result(task, result["turn"], result["at"], commit, signals, label(signals), bool(result.get("implied")), bool(found and commit),
