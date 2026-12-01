@@ -25,7 +25,12 @@ CHECK = re.compile(r"\b(pytest|unittest|tox|nox|mvnw?|gradlew?|jest|vitest|ctest
                    r"|\b(cargo|go|dotnet|bazel)\s+(test|build|check|vet)\b|\bmake\b")
 COMMITTED = re.compile(r"^\[[^\]\n]* ([0-9a-f]{7,40})\]", re.MULTILINE)  # what `git commit` prints: [branch 4f2a9c1] subject
 WRAPPERS = frozenset({"env", "time", "command", "sudo", "nice"})
-MOVED = re.compile(r"^\s*cd\s+[^;&|\n]+(&&|;|\n)\s*")  # a leading `cd X &&`, `cd X;` or `cd X` on a line of its own
+# What can stand before the first command: `cd X &&`, `cd X;` or `cd X` on a line of its own, and a line of comment.
+BEFORE = re.compile(r"^\s*(cd\s+[^;&|\n]+(&&|;|\n)|#[^\n]*\n)\s*")
+SETTING = re.compile(r"[A-Za-z_]\w*\+?=")  # a variable being set
+# A whole word that is a program, with its folders or without. The whole word is looked at, because the end of one that
+# is not, such as a redirection, can be the name of a file.
+PROGRAM = re.compile(r"(?:[^\s<>|&;()`/]*/)*(\w[\w.+-]*)", re.ASCII)
 SHOWN = 300  # how much of a message is shown back to the person who labels a result
 # The notice the harness sends when a command it ran in the background is over. The call's id and the status come first
 # and are the harness's own; the summary after them quotes words the agent wrote, so the exit code is read at its end.
@@ -36,16 +41,25 @@ EXIT = re.compile(r"\(exit code (-?\d+)\)\s*</summary>")
 
 
 def program(command):
-    """The program a command line runs, by plain name, after a leading `cd X` and any variable settings."""
-    while MOVED.match(command):
-        command = MOVED.sub("", command, count=1)
+    """The program a command line runs, by plain name, after what can stand before it and any variable settings. It is
+    "unnamed" wherever that is not plain: a name is saved and shown, so it must never be another piece of the line."""
+    while BEFORE.match(command):
+        command = BEFORE.sub("", command, count=1)
+    # The words are read one at a time, so a quote left open further on, as in a text the line holds, does no harm.
+    words = shlex.shlex(command, posix=True)
+    words.whitespace_split, words.commenters = True, ""
     try:
-        words = shlex.split(command)
-    except ValueError:  # an unbalanced quote
-        words = command.split()
-    while words and (words[0] in WRAPPERS or ("=" in words[0] and not words[0].startswith("-"))):
-        words = words[1:]
-    return Path(words[0]).name if words else "unnamed"
+        for word in words:
+            if word in WRAPPERS:
+                continue
+            if not SETTING.match(word):
+                found = PROGRAM.fullmatch(word.rstrip(";"))
+                return found[1] if found else "unnamed"
+            if word.count("(") != word.count(")") or word.count("{") != word.count("}") or word.count("`") % 2:
+                break  # the value runs a command or is a list, and goes on: the next word is a part of it
+    except ValueError:  # a quote left open before the program
+        pass
+    return "unnamed"
 
 
 def edited(outcome):

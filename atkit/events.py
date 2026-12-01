@@ -93,6 +93,9 @@ def checked(event):
     for name in ("type", "name"):
         if event["kind"] == "call_start" and not isinstance(event.get(name), (str, type(None))):
             raise ValueError(f"a call's {name} is not a name: {event[name]!r}")
+    # A name is saved and shown, so it must not be a command line. The message does not repeat it, for it may hold a secret.
+    if event["kind"] == "call_start" and event.get("type") == "command" and re.search(r"[\s/\\]", event.get("name") or ""):
+        raise ValueError("a command's name is its program alone, with no path and no arguments")
     if event["kind"] in ("call_start", "call_end") and not isinstance(event.get("id"), str):
         raise ValueError("a call needs an id, to pair its start with its end")
     if event["kind"] == "stage" and not (isinstance(event.get("stage"), str) and event["stage"]):

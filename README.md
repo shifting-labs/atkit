@@ -178,6 +178,9 @@ The fingerprint of a line is made the same way in every language:
 The fingerprint of `alpha = compute(1)` is `d6923c8599`. It names a line and protects nothing. A path in `files`,
 `added` and `removed` is absolute, or from the repository's root.
 
+A command's `name` is its program alone. One with a space or a slash in it is refused, because names are saved and
+shown, and a command line must never be. Claude Code's reader says `unnamed` wherever the program is not plain.
+
 `task` is a text and `turn` a whole number. A harness may add to a file while AtKit reads it: a last line with no
 line feed yet that is not complete JSON is still being written, and is left out.
 

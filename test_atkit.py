@@ -627,10 +627,22 @@ class TestRead(unittest.TestCase):
                             ((header, '{"kind": "message", "task": "t", "turn": true, "at": "2026-01-01T00:00:00Z"}'), "turn is not a whole number"),
                             ((header, '{"kind": "call_start", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "id": "c", "name": ["pytest"]}'), "a call's name is not a name"),
                             ((header, '{"kind": "call_start", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "id": "c", "type": 3}'), "a call's type is not a name"),
+                            ((header, '{"kind": "call_start", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "id": "c", "type": "command", "name": "git log"}'), "program alone"),
+                            ((header, '{"kind": "call_start", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "id": "c", "type": "command", "name": "/usr/bin/git"}'), "program alone"),
+                            ((header, '{"kind": "call_start", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "id": "c", "type": "command", "name": "bin\\\\git"}'), "program alone"),
                             # A commit is passed to git, so a value git could read as an option must never get that far.
                             ((header, '{"kind": "result", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "ready": true, "commit": "--output=/tmp/x"}'), "commit is not a commit's name")):
             with self.assertRaisesRegex(ValueError, said):
                 list(atkit.read(self.write(*lines)))
+
+    def test_a_command_line_given_as_a_name_is_refused_and_not_repeated(self):
+        start = {"kind": "call_start", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "id": "c"}
+        with self.assertRaises(ValueError) as refused:
+            events.checked({**start, "type": "command", "name": "curl --token secret"})
+        self.assertNotIn("secret", str(refused.exception))
+        # A tool is named as its harness likes, and a command may have no name at all.
+        for fine in ({"type": "tool", "name": "server/Web Search"}, {"type": "command"}, {"type": "command", "name": None}, {"type": "command", "name": "g++"}):
+            self.assertEqual(events.checked({**start, **fine})["id"], "c")
 
     def test_a_last_line_that_is_still_being_written_is_left_out(self):
         header = b'{"format": "atkit", "version": 1}\n'
@@ -1035,8 +1047,20 @@ class TestClaudeCode(unittest.TestCase):
 
     def test_the_program_of_a_command_line(self):
         for command, name in (("cd /x && FOO=1 uv run pytest -q", "uv"), ("/usr/bin/git status", "git"), ("env A=1 make test", "make"), ("echo 'unbalanced", "echo"), ("", "unnamed"),
-                              ("cd /x; ls -la", "ls"), ("cd /x\ngit log", "git"), ("cd /a && cd b && rg x", "rg"), ("cd /x", "cd")):
-            self.assertEqual(claude_code.program(command), name)
+                              ("cd /x; ls -la", "ls"), ("cd /x\ngit log", "git"), ("cd /a && cd b && rg x", "rg"), ("cd /x", "cd"),
+                              ("# Look first\n  # and then\ncd /x && git log", "git"), ("pwd;", "pwd"), ("A=1; B='two words' rg x", "rg"), ("A+=x rg y", "rg"),
+                              # A quote left open after the program, as in a text the line holds, hides nothing.
+                              ("cat <<'EOF'\nit's here\nEOF", "cat"), ("python3.12 -c \"it's\"", "python3.12"), ("g++ a.cc", "g++"),
+                              # A value that is whole is stepped over, whatever it runs.
+                              ("X=$(date) make", "make"), ('X="$(cat secret.md)" make', "make"), ("X=`date` make", "make"), ("X=${Y} make", "make"), ("X=a#b make", "make"),
+                              ("$HOME/bin/tool x", "tool"), ("/opt/jdk@21/bin/java -version", "java"), ("./gradlew test", "gradlew"), ("~/bin/x", "x")):
+            self.assertEqual(claude_code.program(command), name, command)
+        # A name must never be another piece of the line: an argument, a file, a query or a flag.
+        for command in ("X=$(grep secret notes.md); echo", "X=`grep secret notes.md` make", "FILES=(one.md secret.md other.md); ls", "X='an open quote secret", "command -v secret", "env -u SECRET make",
+                        "(secret thing)", "secret() { ls; }", "$SECRET x", "'secret words' x", "\"select * from secret\"", "{ secret; }", "# only a secret comment", "-secret", "sécret x", "secret|less",
+                        "X=${Y:-one secret two} make", "2>/private/secret.md make", ">/private/secret make", "</private/secret make", "x&&/private/secret", "a;b/secret", "(x)/secret", "`x`/secret",
+                        "'/private/two words/secret'", "/private/"):
+            self.assertEqual(claude_code.program(command), "unnamed", command)
         self.assertTrue(claude_code.CHECK.search("cd /x && FOO=1 uv run pytest -q"))
         self.assertFalse(claude_code.CHECK.search("git status"))
 
