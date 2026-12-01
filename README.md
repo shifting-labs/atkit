@@ -16,14 +16,7 @@ will be tested. It is a draft.
 
 ## The design
 
-```mermaid
-flowchart LR
-    logs["Agent and service logs"] --> format["One event format"]
-    format --> measure["Measure"] --> decision["A decision<br>with its evidence"]
-    format --> improve["Improve"] --> decision
-    format --> guard["Guard"] --> decision
-    measure -- "work not kept<br>becomes a test case" --> improve
-```
+![One event format feeds Measure, Improve and Guard. Results not kept return to Improve as cases, and each part ends in a decision.](https://raw.githubusercontent.com/shifting-labs/atkit/main/docs/design.svg)
 
 - **Real work:** every number comes from work your agents did, or from a test case made from it.
 - **Private:** Measure and Guard call no model. Improve calls one only where you choose.

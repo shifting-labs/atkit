@@ -70,20 +70,7 @@ Five rules hold in every part:
 4. **A decision at the end.** Every report and every page ends in a decision with its evidence.
 5. **One format.** Every part reads the same events, so AtKit does not depend on one harness.
 
-```mermaid
-flowchart TD
-    otel[OpenTelemetry spans] --> format
-    logs[Agent logs] --> format
-    service[Internal agent service logs] --> format
-    format["<b>One event format</b><br>Readers fill it, and a harness can also write it directly"]
-    format --> measure["<b>Measure</b><br>time, calls and leads<br>was each result kept?"]
-    format --> improve["<b>Improve</b><br>did a change help?<br>same cases, every setting"]
-    format --> guard["<b>Guard</b><br>replay a permission policy<br>one record per change"]
-    measure -- results not kept become cases --> improve
-    measure --> decision["<b>A decision with its evidence</b><br>every number with the range it could lie in"]
-    improve --> decision
-    guard --> decision
-```
+![One event format feeds Measure, Improve and Guard. Results not kept return to Improve as cases, and each part ends in a decision.](design.svg)
 
 Figure 1. Readers turn each source into one event format, and the three parts read it. A result that was not kept returns to Improve as a new case.
 
