@@ -241,7 +241,6 @@ def default_branch(repo):
 
 def committed(repo, commit):
     """When a commit was made, or None when it cannot be read."""
-    # As seconds and not as text: git writes UTC as Z, which Python before 3.11 does not read.
     failed, seconds = git(repo, "show", "--no-patch", "--format=%ct", commit + "^{commit}")
     try:
         return None if failed else datetime.fromtimestamp(int(seconds), timezone.utc)

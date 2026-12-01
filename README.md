@@ -66,8 +66,8 @@ rewritten, reworked or reverted is no longer on its way, and of one that names n
 
 ## Try it
 
-AtKit needs Python 3.10 or newer, and Git. Its tests have run on macOS with Python 3.12 to 3.15. They have not run on
-Python 3.10 or 3.11, on Linux or on Windows.
+AtKit needs Python 3.11 or newer, and Git. Its tests have run on macOS with Python 3.11 to 3.15. They have not run on
+Linux or on Windows.
 
 ```sh
 pip install agent-test-kit

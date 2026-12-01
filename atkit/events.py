@@ -12,7 +12,6 @@ VERSION = 1
 KINDS = frozenset({"turn_start", "turn_end", "message", "call_start", "call_end", "ask", "answer", "usage", "result", "stage"})
 COMMON = ("kind", "task", "turn", "at")
 COMMIT = re.compile(r"[0-9a-fA-F]{7,64}")
-FRACTION = re.compile(r"\.(\d+)")  # of a second: some languages write nine digits, and Python before 3.11 reads only three or six
 
 
 def read(folder):
@@ -113,7 +112,7 @@ def checked(event):
     if event["kind"] == "result" and event.get("commit") is not None and not (isinstance(event["commit"], str) and COMMIT.fullmatch(event["commit"])):
         raise ValueError(f"commit is not a commit's name: {event['commit']!r}")
     try:
-        at = datetime.fromisoformat(FRACTION.sub(lambda found: "." + found[1][:6].ljust(6, "0"), str(event["at"])).replace("Z", "+00:00"))
+        at = datetime.fromisoformat(str(event["at"]))
     except ValueError:
         raise ValueError(f"at is not a time: {event['at']!r}") from None
     if at.tzinfo is None:

@@ -362,7 +362,6 @@ class TestRepository(unittest.TestCase):
         self.assertIsNone(kept.committed(self.repo, "0" * 40))
 
     def test_a_commit_s_time_is_read_whatever_its_zone(self):
-        # Git can write a time in UTC with a Z, which Python before 3.11 does not read.
         for date in ("2026-01-01T00:03:20+00:00", "2026-01-01T08:03:20+08:00", "2025-12-31T18:33:20-05:30"):
             self.assertEqual(kept.committed(self.repo, self.commit(date, {"app.py": date}, date=date)), at(200), date)
 
