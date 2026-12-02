@@ -21,6 +21,11 @@ the machine.
 | Left alone | Were the lines the result wrote left alone for the rest of the task? Where calls name only their files: did a later call write one of them? Where they name neither: did the person send another message? |
 | Merged as it was | Did the commit reach the main branch as it was, or was it reworked or reverted? |
 
+The last call that could write matters, because a test that ran before it did not see the work as it was left. Where
+nothing says whether a call wrote, a command or a subagent may have, and a tool did not: the tools that write say so.
+When a command or a subagent that may have written comes after the last test, whether that test passed or failed, the
+first signal is not known.
+
 A result is not kept when its commit was reverted, when it was reworked or rewritten, or when its last check
 failed. It is reworked when a third or more of the lines it wrote are gone from its commit or from the main branch,
 and rewritten when a third or more of them are removed later in the same task, before its commit. It is kept when
@@ -115,6 +120,10 @@ A session that is continued or forked starts a new file with the old one's lines
 moves to another folder can save its own lines again, in the same file or in one in that folder. Each line counts
 once, in the session that logged it, so the same work is not counted again.
 
+A shell command counts as one that wrote nothing only where that is plain: it reads, or it adds, commits or pushes
+with Git, and sends no output to a file. Such a command is no test either, even when it names a test tool, as
+`cat pytest.ini` does. Any other command may have written. So may an agent that the agent starts.
+
 A build or a test sent to the background returns at once, before its outcome is known. Its call ends where the
 harness's notice says how it went, and until that notice comes it is not counted. A command that was stopped neither
 passed nor failed.
@@ -185,6 +194,7 @@ In a copy of the source, `examples/label_by_hand.py` is a small host of its own,
 
 - No one has labelled a sample yet, so how often AtKit's labels match a person's own is not known.
 - A write made by a shell command names no file and no line.
+- A tool that writes a file or runs a command without saying so, and a Git hook that edits files, are not seen.
 - A commit the agent made itself during the work is seen only when the command that made it starts with `git`.
 - Where several turns of work are committed together, a later turn that changes an earlier one's lines for a new
   wish reads as rework of the earlier one. AtKit cannot tell a new wish from a repair before the commit.

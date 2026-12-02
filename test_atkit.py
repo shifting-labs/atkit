@@ -96,6 +96,29 @@ class TestCheck(unittest.TestCase):
         unmarked[0]["check"] = False
         self.assertEqual(self.check(call("edit", 10, 11, wrote=True), unmarked), "none ran")
 
+    def test_a_call_that_may_have_written_after_the_last_test(self):
+        edit, passed, failed = call("edit", 10, 11, wrote=True), call("pytest", 20, 30, failed=False), call("pytest", 20, 30, failed=True)
+
+        def later(kind="command", **ended):
+            one = call("python", 40, 41, **ended)
+            one[0]["type"] = kind
+            return one
+
+        # Nothing says whether these wrote, so the work may not be what the test saw. That goes for a test that failed too.
+        for unsure in (later(), later("subagent"), later("a kind of the harness's own")):
+            self.assertEqual(self.check(edit, passed, unsure), "not known")
+            self.assertEqual(self.check(edit, failed, unsure), "not known")
+            # A test that runs after it settles the matter, and one that ran before the last known write never counted.
+            self.assertEqual(self.check(edit, unsure, call("pytest", 50, 60, failed=False)), "passed")
+            self.assertEqual(self.check(passed, unsure, call("edit", 70, 71, wrote=True)), "none ran")
+        # These did not write: the harness says so, or it is a tool and the tools that write say so.
+        for sure in (later(wrote=False), later("tool"), later("tool", wrote=False)):
+            self.assertEqual(self.check(edit, passed, sure), "passed")
+            self.assertEqual(self.check(edit, failed, sure), "failed")
+        # A call still running when the test started may have written after that.
+        self.assertEqual(self.check(edit, call("python", 15, 25), passed), "not known")
+        self.assertEqual(self.check(edit, call("python", 15, 20), passed), "passed")
+
     def test_a_test_after_the_result_does_not_count(self):
         self.assertEqual(self.check(call("edit", 10, 11, wrote=True), call("pytest", 120, 130, failed=False)), "none ran")
 
@@ -585,6 +608,20 @@ class TestCalls(unittest.TestCase):
         self.assertEqual(table[("command", "edit")]["runs"], 1)
 
 
+class TestWindow(unittest.TestCase):
+    def files(self, *events):
+        return [(one.at, one.files) for one in atkit.results(events)]
+
+    def test_a_report_that_work_is_not_ready_ends_no_result(self):
+        first, second = wrote(10, "app.py", LINES), wrote(60, "other.py", LINES)
+        # The work done before the agent said it was not ready is a part of what it then called ready.
+        self.assertEqual(self.files(*first, result(50, ready=False), result(100)), [(at(100), ("app.py",))])
+        self.assertEqual(self.files(*first, result(50, ready=False), *second, result(100)), [(at(100), ("app.py", "other.py"))])
+        # What was called ready before is a result of its own.
+        self.assertEqual(self.files(*first, result(50), *second, result(100)), [(at(50), ("app.py",)), (at(100), ("other.py",))])
+        self.assertEqual(self.files(*first, result(50), result(55, ready=False), *second, result(100)), [(at(50), ("app.py",)), (at(100), ("other.py",))])
+
+
 class TestStream(unittest.TestCase):
     def test_results_come_one_task_at_a_time(self):
         def source():
@@ -1045,7 +1082,7 @@ class TestClaudeCode(unittest.TestCase):
         table = atkit.calls(events)
         self.assertEqual(table[("command", "rg")], {"runs": 1, "failed": 0, "nothing": 1, "seconds": 1.0})
         self.assertEqual(table[("tool", "lookup")]["failed"], 1)
-        self.assertEqual([event.get("wrote") for event in events if event["kind"] == "call_end"], [None, None, True])
+        self.assertEqual([event.get("wrote") for event in events if event["kind"] == "call_end"], [False, None, True])
         # The event keeps the log's own word; it is the tally that knows a search with exit code 1 found nothing.
         self.assertEqual([(event["failed"], event.get("exit")) for event in events if event["kind"] == "call_end"], [(True, 1), (True, None), (False, None)])
         starts = {event["name"]: event.get("check") for event in events if event["kind"] == "call_start"}
@@ -1147,6 +1184,72 @@ class TestClaudeCode(unittest.TestCase):
         self.assertNotIn("Result 1", self.host("", "--answers", answers))
         events = self.host("", EXAMPLES, "--answers", claude_code.HOME / "none.json")
         self.assertRegex(events, r"Result 1 of 1\n  \d{4}-\d\d-\d\d \d\d:\d\d\nkept \(k\).*\n0 labels given\n$")
+
+    def test_a_command_line_that_changes_nothing(self):
+        for line in ("cat app.py", "ls -la src", "cd src && ls", "grep -rn 'a > b' . | head -5", "rg pytest", "git status", "git -C /x --no-pager diff --stat HEAD~1 -- a b",
+                     "git log --oneline -5; git show HEAD", "sed -n '1,40p;60p' app.py", "cat app.py 2>/dev/null || echo none", "ls missing 2>&1 | wc -l", "grep x a.py > /dev/null && echo yes",
+                     "cat < app.py", "git status\ncat app.py\n", "echo 'rm -rf x; touch y'", 'echo "a\nb"', "cat a.py &> /dev/null", "[ -f app.py ] && cat app.py",
+                     "git add -A && git commit -m 'make it faster'", "git commit -q -F message.txt; git push origin main", "git push",
+                     "git commit -m \"$(cat <<'EOF'\nFix the parser\n\nIt's `odd`; rm $(x) > y\nEOF\n)\"", "git commit -m \"$(cat <<'END'\nEOF\nEND\n  )\" && git status",
+                     "git commit -m 'Add --output and -O2'", "git log --oneline --pretty=%h -- a", "git diff --exit-code --output-indicator-new=+", "git grep -n --only-matching x", "git show HEAD@{1}", "rg --pretty x",
+                     "git push --recurse-submodules=no", "sed -n '$p' a", "printf '%s\\n' \"$HOME\" ${HOME}", "cat a; echo $?", "grep 'x$' a", "ls {a,b}",
+                     "echo ';' '>' \\> \"<\" b", "grep '<<' a.py", "grep -c \";\" a.py ; ls", "echo a\\\\\nls", "echo 'a\\' ; ls", "echo \"\" ''"):
+            self.assertTrue(claude_code.changes_nothing(line), line)
+        for line in ("", "python3 fix.py", "touch x", "echo x > app.py", "echo x >> app.py", "cat a | tee b", "cat a\nrm b", "cat a; rm b", "cat a && rm b", "cat a || rm b", "cat a & rm b",
+                     "cat $(rm b)", "cat `rm b`", "echo \"$(rm b)\"", "cat <(rm b)", "cat <<EOF > b\nx\nEOF", "cat <<'EOF'\nx\nEOF", "cat <> b", "cat a\n> b", "cat a >| b", "cat a >&b",
+                     "cat a 2> errors", "A=1 cat a", "GIT_EXTERNAL_DIFF=./x git diff", "$TOOL a", "sudo cat a", "env cat a", "xargs cat", "cat() { rm b; }; cat a", "{ rm b; }", "(rm b)",
+                     "if true; then rm b; fi", "for f in *; do rm $f; done", "find . -delete", "sort -o a b", "awk '{print > \"b\"}' a", "sed -i s/a/b/ x", "sed -n 's/a/b/w out' x",
+                     "sed -n 1p -i x", "sed 1d x", "git commit -m \"$(make x)\"", "git commit -m x && pytest", "git checkout .",
+                     # A command hidden after the text's end mark, in a text the shell does read, and beside a text.
+                     "git commit -m \"$(cat <<'EOF'\nx\nEOF\nrm b\ncat <<'EOF'\ny\nEOF\n)\"", "git commit -m \"$(cat <<EOF\n$(rm b)\nEOF\n)\"",
+                     "git commit -m \"$(cat <<'EOF'\nx\nEOF\n)\"; rm b", "git commit -m \"$(cat <<'EOF'\nx\nEOF\n; rm b)\"", "git commit -m \"$(cat x; rm b)\"",
+                     "git commit -m \"$(cat <<'EOF' > b\nx\nEOF\n)\"", "python3 -c \"$(cat <<'EOF'\nopen('b', 'w')\nEOF\n)\"", "git apply x", "git stash", "git fetch --upload-pack=./x", "git push --receive-pack=./x", "git push --exec=./x", "git", "git -C", "git -c core.pager=./x log", "git $SUB", "git diff --output=b",
+                     "git diff --output b", "git grep -O./x y", "git log --ext-diff", "rg --pre ./x y", "rg --pre=./x y", "rg --hostname-bin ./x y", "cat 'unfinished", "/tmp/cat a", "./cat a",
+                     # What these do is not plain: real shells wrote a file for lines like them.
+                     "echo x 2>&1\\\na", "cat a\\\\\ntouch b", "cat a \\\n  b", "ls 2>&1\r", "cat a\rtouch b", "cat a # it's\ntouch b # '",
+                     "cat a \\<> b", "cat '<' > b", "cat \\; > b", "git diff ';' cat --output=b", "git diff \"--out\"put=b", "git diff $\"--output=b\"", "cat a >", "cat a > > b",
+                     "cat a < > b", "cat a\u00a0b", "cat a >/dev/null\"b\"",
+                     # A text that no quote opens, and one that is an option or a part of one.
+                     "cat a \\\"$(cat <<'EOF'\nx\nEOF\n)\"\">\" do \"\n\"","echo '\"$(cat <<'EOF'\nit's\ntouch b\nEOF\n)\"'", "git diff \"$(cat <<'EOF'\n--output=b\nEOF\n)\"",
+                     "git diff --\"$(cat <<'EOF'\noutput=b\nEOF\n)\"", "git diff \"$(cat <<'EOF'\nEOF\n)\"--output=b",
+                     "echo 'x \"$(cat <<'EOF'\nit's\ntouch b\nEOF\n)\" '", "git log -p \"--format=%s \"$(cat <<'EOF'\ny --output=b\nEOF\n)\" z\"", "git log -p --format=\\\"%s\" \"$(cat <<'EOF'\ny --output=b\nEOF\n)\" z\"",
+                     "echo $'\\'' ; touch b #'",
+                     # Git takes the start of a long option's name, and -O in a row of short options.
+                     "git diff --o=b", "git grep --op=./x y", "git grep -lO./x y", "git push --e=./x", "git push --exe ./x", "git push --rece=./x", "git show --ext",
+                     # The shell makes words out of braces and variables, and runs some of what stands in ${}.
+                     "git diff --{output=b,stat}", "git diff {--output=b,--stat}", "git -C x{,y} show z", "git diff {-..-}", "rg {--pre,./x} y", "sed -n 1p {-i,a}", "git diff $_", "git diff --$X",
+                     "sed -n 1p $_", "printf -v PATH .; cat a", "printf -vPATH .", "printf {-v,PATH} .", "echo \"${(e):-${:-\\$}(touch b)}\"", "echo ${x:=y}", "echo $[x]"):
+            self.assertFalse(claude_code.changes_nothing(line), line)
+
+    def test_commands_say_whether_they_wrote_and_only_a_run_is_a_test(self):
+        def of(name, **inputs):
+            events = self.read(prompt(0), use(1, "a", name, **inputs), back(2, "a"))
+            start, end = ([event for event in events if event["kind"] == kind][0] for kind in ("call_start", "call_end"))
+            return start["type"], start.get("check"), end["wrote"]
+
+        self.assertEqual(of("Bash", command="git diff --stat"), ("command", False, False))
+        self.assertEqual(of("Bash", command="python3 fix.py"), ("command", False, None))
+        self.assertEqual(of("Bash", command="cd /x && pytest -q"), ("command", True, None))
+        # A line that only names a test tool runs no test.
+        for line in ("cat pytest.ini", "rg vitest package.json", "git log --grep=make", "git commit -m 'make it faster'", "ls tox.ini && grep -n pytest setup.cfg"):
+            self.assertEqual(of("Bash", command=line), ("command", False, False), line)
+        # A helper agent can write what this log does not hold. A tool that writes is marked as such.
+        for name in ("Agent", "Task", "Workflow"):
+            self.assertEqual(of(name, prompt="x"), ("subagent", None, None))
+        self.assertEqual(of("mcp__host__notify"), ("tool", None, None))
+        self.assertEqual(of("Edit", file_path="x"), ("tool", None, True))
+
+    def test_what_runs_after_the_last_test_decides_whether_it_still_counts(self):
+        def checked(*after):
+            work = (prompt(0), use(1, "a", "Edit", file_path="x"), back(2, "a"), use(3, "b", "Bash", command="pytest"), back(4, "b"))
+            return next(atkit.results(self.read(*work, *after, done(9)))).signals["check"]
+
+        for same in ((use(5, "c", "Bash", command="git diff"), back(6, "c")), (use(5, "c", "mcp__host__notify"), back(6, "c")), (use(5, "c", "Bash", command="cat pytest.ini"), back(6, "c")),
+                     (use(5, "c", "Bash", command="git add -A && git commit -m x && git push"), back(6, "c"))):
+            self.assertEqual(checked(*same), "passed")
+        for unsure in ((use(5, "c", "Bash", command="python3 fix.py"), back(6, "c")), (use(5, "c", "Agent", prompt="x"), back(6, "c"))):
+            self.assertEqual(checked(*unsure), "not known")
+            self.assertEqual(checked(*unsure, use(7, "d", "Bash", command="pytest"), back(8, "d")), "passed")
 
     def test_a_line_copied_from_another_session_counts_in_its_own_alone(self):
         def of(session, *entries):

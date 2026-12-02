@@ -91,22 +91,27 @@ def is_check(start):
 
 
 def check(events, result, counts=None):
-    """Checked at the end: did a build or a test pass after the last call that could write?
+    """Checked at the end: did a build or a test pass after the last call that could write? Where a call that may have
+    written comes after the last check, nobody knows whether the check saw the work as it was left.
     `events` are those of the result's task. `counts` says of a file whether it is part of the work: a call that names
     its files and wrote none of the work, only a note beside it, is not the last write."""
     earlier = [event for event in events if event["at"] <= result["at"]]
     ends = {event["id"]: event for event in earlier if event["kind"] == "call_end"}
     calls = [(start, ends[start["id"]]) for start in earlier if start["kind"] == "call_start" and start["id"] in ends]
     # A test run writes caches of its own, so only the other calls say when the work was last written.
-    work = [end for start, end in calls if not is_check(start)]
-    if work and all(end.get("wrote") is None for end in work):
+    work = [(start, end) for start, end in calls if not is_check(start)]
+    if work and all(end.get("wrote") is None for _, end in work):
         return "not known"  # no call says whether it wrote, so the last write cannot be placed
-    writes = [end["at"] for end in work if end.get("wrote") and (counts is None or not end.get("files") or any(map(counts, end["files"])))]
+    writes = [end["at"] for _, end in work if end.get("wrote") and (counts is None or not end.get("files") or any(map(counts, end["files"])))]
+    # Where nothing says whether a call wrote, a command or a subagent may have. A tool did not: the ones that write say so.
+    unsure = [end["at"] for start, end in work if end.get("wrote") is None and start.get("type") != "tool"]
     checks = [(start, end) for start, end in calls if is_check(start) and (not writes or start["at"] >= max(writes))]
     if not checks:
         return "none ran"
-    last = max(checks, key=lambda call: call[1]["at"])[1]
-    return "failed" if last.get("failed") else "passed"
+    start, end = max(checks, key=lambda call: call[1]["at"])
+    if any(at > start["at"] for at in unsure):
+        return "not known"
+    return "failed" if end.get("failed") else "passed"
 
 
 def follow_up(events, result):
@@ -348,11 +353,10 @@ def results(events, repo=None, main=None):
         seen.add(task)
         own, before = list(group), None
         for result in own:
-            if result["kind"] != "result":
+            # A report that the work is not ready ends nothing: the work goes on, and is a part of what is ready later.
+            if result["kind"] != "result" or not result.get("ready"):
                 continue
             since, before = before, result["at"]
-            if not result.get("ready"):
-                continue
             folder = result.get("repo") or repo  # a result may name the folder it was asked in
             commit = result.get("commit")
             files, lines = written(own, since, result["at"]), lines_of(own, since, result["at"])

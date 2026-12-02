@@ -32,6 +32,29 @@ SETTING = re.compile(r"[A-Za-z_]\w*\+?=")  # a variable being set
 # A whole word that is a program, with its folders or without. The whole word is looked at, because the end of one that
 # is not, such as a redirection, can be the name of a file.
 PROGRAM = re.compile(r"(?:[^\s<>|&;()`/]*/)*(\w[\w.+-]*)", re.ASCII)
+AGENTS = frozenset({"Agent", "Task", "Workflow"})  # they start agents whose own calls are not in this log
+# What a command line can run and still change no file of the work: programs that only read, and what git shows, records
+# or sends.
+# ponytail: the usual ones, and no thought for a git hook that edits files. A line with any other program may have
+# written. Add one only when none of its options writes or runs another program, or refuse those options too.
+READING = frozenset("[ cat cd cmp cut diff echo egrep fgrep grep head ls nl printf pwd rg stat tail test tr true type wc which".split())
+GIT = frozenset("add blame cat-file commit describe diff grep log ls-files ls-tree merge-base push rev-list rev-parse shortlog show status".split())
+# What writes a file or runs a program. Git also takes the start of a long option's name, and -O in a row of short ones.
+WRITING = ("--output", "--exec", "--ext-diff", "--open-files-in-pager", "--receive-pack")
+# The next piece of a command line: a word with its quotes, or what stands between two words. A mark inside quotes or
+# after a backslash is a part of its word. In $'...' a backslash means something else, so that is no piece.
+PIECE = re.compile(r"""[ \t]*(?:(?P<mark>[();<>|&\n]+)|(?P<word>(?:[^\s();<>|&'"\\$]|\$(?!')|\\[^\r\n]|'[^']*'|"(?:[^"\\]|\\.)*")+))""", re.DOTALL)
+# A quoted or escaped part of a command line. Each is read from its start, so a quote inside one never opens another.
+# The first kind is a text given as "$(cat <<'EOF' ... EOF)", as a commit's message often is. The shell reads nothing in
+# it, up to the first line that is its end mark alone, and only the closing bracket may follow that line. It must be a
+# word of its own and no option.
+# ponytail: bash 3.2, which macOS still has, can end such a text at a ) inside it and run what follows a quote after
+# that. Newer shells do not, so the text is read as they read it.
+PART = re.compile(r"""(?<!\S)["]\$\(cat <<'(?P<end>\w+)'\n(?!-)(?:(?!(?P=end)\n)[^\n]*\n)*(?P=end)\n\s*\)"(?![^\s;&|])|\\.|'[^']*'|"(?:[^"\\]|\\.)*["]""", re.DOTALL)
+# What the shell runs or works out, in quotes too, unless it is only a variable's value.
+WORKED_OUT = re.compile(r"`|\$[(\[]|\$\{(?!\w+\})")
+# A word that the shell can turn into an option, or into more than one word.
+UNCLEAR = re.compile(r"\$|-.*\$|.*\{.*(?:,|\.\.)", re.DOTALL)
 SHOWN = 300  # how much of a message is shown back to the person who labels a result
 # The notice the harness sends when a command it ran in the background is over. The call's id and the status come first
 # and are the harness's own; the summary after them quotes words the agent wrote, so the exit code is read at its end.
@@ -61,6 +84,57 @@ def program(command):
     except ValueError:  # a quote left open before the program
         pass
     return "unnamed"
+
+
+def changes_nothing(command):
+    """Whether a command line plainly changes no file of the work. It may have written wherever that is not plain: with
+    a program that is not listed, a command inside another, a function, a loop, a setting, or output to a file."""
+    command = PART.sub(lambda part: "text" if part["end"] else part[0], command).strip(" \t")
+    if WORKED_OUT.search(command):
+        return False
+    lines, line, at = [], [], 0
+    redirect = None  # what stands before the word that says where a program reads or writes
+    while at < len(command):
+        piece = PIECE.match(command, at)
+        if not piece:
+            return False  # a quote left open, or a character that one shell reads in another way than the next
+        mark, word, at = piece["mark"], piece["word"], piece.end()
+        if redirect:
+            # Nothing is kept of what goes to /dev/null, and 2>&1 only joins two outputs.
+            if not (word and redirect == "<" or word == "/dev/null" and redirect in (">", ">>", "&>", "&>>") or word in ("1", "2") and redirect == ">&"):
+                return False
+            redirect = None
+        elif word:
+            # A comment can hold a quote, which would hide the line after it.
+            if word.startswith("#") or not line and word not in READING | {"git", "sed"}:
+                return False
+            line += shlex.split(word)
+        elif set(mark) & set("()<>"):
+            redirect = mark
+        else:
+            lines.append(line)
+            line = []
+    lines = [one for one in [*lines, line] if one]
+    return bool(lines) and not redirect and all(map(harmless, lines))
+
+
+def harmless(words):
+    """Whether one listed command changes no file: none of its options writes one or runs another program."""
+    name, *rest = words
+    if name == "sed":  # only to print lines by their numbers
+        return len(rest) > 1 and rest[0] == "-n" and bool(re.fullmatch(r"[\d$,;p]+", rest[1])) and not any(one.startswith("-") or UNCLEAR.match(one) for one in rest[2:])
+    if name == "printf":  # -v sets a variable, such as the one that says where programs are
+        return not rest or not (rest[0].startswith("-v") or UNCLEAR.match(rest[0]))
+    if name not in ("git", "rg"):
+        return True
+    if any(map(UNCLEAR.match, rest)):
+        return False
+    options = [one.split("=")[0] for one in rest]
+    if name == "rg":
+        return not {"--pre", "--hostname-bin"} & set(options)
+    while rest and rest[0] in ("--no-pager", "-P", "-C"):
+        rest = rest[2 if rest[0] == "-C" else 1:]
+    return bool(rest) and rest[0] in GIT and not any(re.match("-[^-]*O", one) or len(one) > 2 and any(writing.startswith(one) for writing in WRITING) for one in options)
 
 
 def edited(outcome):
@@ -222,7 +296,7 @@ def session(task, paths):
             for block in blocks:
                 if block.get("type") != "tool_result" or block.get("tool_use_id") not in calls:
                     continue
-                tool, committing, target, background = calls.pop(block["tool_use_id"])
+                tool, committing, target, background, unchanged = calls.pop(block["tool_use_id"])
                 failed = bool(block.get("is_error"))
                 if not failed and (background or outcome.get("backgroundTaskId")):
                     # The command went to the background, by the agent's wish or after waiting too long. This line only
@@ -241,7 +315,7 @@ def session(task, paths):
                     # Fingerprints only: enough to tell whether a line is still there, and not enough to read it.
                     lines = {"files": [target], **({"added": {target: sorted(added)}} if added else {}), **({"removed": {target: sorted(removed)}} if removed else {})}
                 yield event("call_end", at, id=block["tool_use_id"], failed=failed,
-                            wrote=True if changed else False if tool in READERS else None, **({"exit": 1} if nothing else {}), **lines)
+                            wrote=True if changed else False if unchanged else None, **({"exit": 1} if nothing else {}), **lines)
             if opening(entry) is not None:
                 person = by_person(entry)
                 if person:
@@ -263,13 +337,15 @@ def session(task, paths):
                 inputs = block["input"] if isinstance(block.get("input"), dict) else {}
                 command = str(inputs.get("command") or "")
                 if block.get("name") == "Bash":
-                    name = program(command)
-                    calls[block["id"]] = ("Bash", name == "git" and " commit" in command, None, bool(inputs.get("run_in_background")))
-                    yield event("call_start", at, id=block["id"], type="command", name=name, check=bool(CHECK.search(command)))
+                    name, harmless_line = program(command), changes_nothing(command)
+                    calls[block["id"]] = ("Bash", name == "git" and " commit" in command, None, bool(inputs.get("run_in_background")), harmless_line)
+                    # Such a line can name a test tool, as a search or a commit's message does, and runs no test.
+                    yield event("call_start", at, id=block["id"], type="command", name=name, check=bool(CHECK.search(command)) and not harmless_line)
                 else:
                     # The path a writing tool was given stays in the events on this machine; no report copies it.
-                    calls[block["id"]] = (block.get("name"), False, inputs.get("file_path") if isinstance(inputs.get("file_path"), str) else None, False)
-                    yield event("call_start", at, id=block["id"], type="tool", name=str(block.get("name")).split("__")[-1])
+                    name = block.get("name")
+                    calls[block["id"]] = (name, False, inputs.get("file_path") if isinstance(inputs.get("file_path"), str) else None, False, name in READERS)
+                    yield event("call_start", at, id=block["id"], type="subagent" if name in AGENTS else "tool", name=str(name).split("__")[-1])
             usage = message.get("usage")
             if isinstance(usage, dict) and message.get("id") not in counted:  # one message can span several lines
                 counted.add(message.get("id"))

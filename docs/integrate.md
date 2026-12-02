@@ -79,6 +79,12 @@ holds one task however long the history is. `atkit.read` and `atkit.results` bot
 A `call_end` that wrote may list the `files` it wrote and the lines it `added` and `removed`, as fingerprints by
 file, and a `result` may name its `repo`. The paths stay in the events on the machine: no report prints them.
 
+A `call_end` may say with `wrote` whether the call could have changed a file: `true` or `false`. Where it says
+nothing, a command or a subagent may have, and a tool did not. A command that may have written after the last test
+leaves nobody sure what that test saw, so say `false` for one that only reads.
+
+A `result` with `ready` false ends nothing. The work goes on, and is a part of the next result that is ready.
+
 A `call_start` may say whether it is a build or a test, with `"check": true` or `false`. Where it says nothing, the
 program's name decides.
 
