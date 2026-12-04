@@ -353,6 +353,12 @@ class TestRepository(unittest.TestCase):
         (tied,) = atkit.results(self.named(*LINES[:3]), repo=self.repo)
         self.assertEqual((tied.commit, tied.found, tied.label), (mine, True, "kept"))
 
+    def test_the_files_of_a_commit_are_read_in_one_go(self):
+        name = self.commit("files", {"a b.py": "one\ntwo\n", "dir/c.py": "three\n", "d.py": "caf\u00e9\n"})
+        texts = kept.blobs(self.repo, name, ["gone.py", "a b.py", "dir", "dir/c.py", "d.py"])
+        self.assertEqual(texts, {"a b.py": "one\ntwo\n", "dir/c.py": "three\n", "d.py": "caf\u00e9\n"})
+        self.assertEqual(kept.blobs(self.repo, "0" * 40, ["d.py"]), {})
+
     def test_a_found_commit_that_deleted_the_file_holds_none_of_its_lines(self):
         self.commit("the person throws the file away", {}, remove=["app.py"], date="2026-01-01T01:00:00+00:00")
         (one,) = atkit.results(self.named(*LINES[:3]), repo=self.repo)
@@ -375,6 +381,16 @@ class TestRepository(unittest.TestCase):
         # Put back as it was, with a line of its own besides, by a commit that says nothing of a revert.
         self.commit("tidy up app.py", {"app.py": "def add(a, b):\n    return a + b\n# a note of my own here\n"})
         self.assertEqual(kept.merged(self.repo, name, "main"), "reverted")
+        # The same where the result's calls named its lines: the commit is still read for what the work took out.
+        lines = {str(self.repo / "app.py"): kept.prints("    return b + a\n" + "\n".join(LINES[:3]))}
+        self.assertEqual(kept.merged(self.repo, name, "main", lines=lines), "reverted")
+
+    def test_the_first_commit_that_undoes_the_work_says_what_happened_to_it(self):
+        name = self.adds_lines()
+        self.commit("another way", {"app.py": "def add(a, b):\n    return a + b\nepsilon = other(1)\nzeta = other(2)\n"}, date="2026-01-02T00:00:00+00:00")
+        self.commit("back again", {"app.py": "def add(a, b):\n    return a + b\n" + "\n".join(LINES) + "\n"}, date="2026-01-03T00:00:00+00:00")
+        self.commit("drop it all", {"app.py": "def add(a, b):\n    return a + b\n"}, date="2026-01-04T00:00:00+00:00")
+        self.assertEqual(kept.merged(self.repo, name, "main"), "replaced")
 
     def test_lines_taken_out_with_nothing_in_their_place_are_reverted(self):
         name = self.adds_lines()

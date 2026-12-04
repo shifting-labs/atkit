@@ -169,13 +169,19 @@ def follow_up(events, result):
     return "came" if any(event["at"] > result["at"] for event in messages) else "none"
 
 
-def git(repo, *arguments):
+def run(repo, *arguments, given=None):
+    """git's exit code and what it printed, as bytes. `given` is what git reads."""
     try:
-        done = subprocess.run(["git", "-C", str(repo), *arguments], capture_output=True)
+        done = subprocess.run(["git", "-C", str(repo), *arguments], input=given, capture_output=True)
     except FileNotFoundError:
         raise ValueError("git is not installed, and reading a repository needs it") from None
+    return done.returncode, done.stdout
+
+
+def git(repo, *arguments):
+    failed, printed = run(repo, *arguments)
     # Not as text: Python would read it in the machine's own encoding and end a line at a lone carriage return too.
-    return done.returncode, done.stdout.decode("utf-8", "replace")
+    return failed, printed.decode("utf-8", "replace")
 
 
 @lru_cache(maxsize=None)
@@ -271,22 +277,44 @@ def tests(repo, commit):
     return "weakened" if any(count < 0 for count in balance.values()) else "not weakened"
 
 
+FOUND = re.compile(rb"[0-9a-f]{40,64} (\w+) (\d+)")  # what git cat-file prints before an object it has
+
+
+def blobs(repo, revision, names):
+    """The text of each of these files at a revision, {name: text}, read with one git call. A file the revision does
+    not hold is left out."""
+    if not names:
+        return {}
+    names = list(names)
+    failed, printed = run(repo, "cat-file", "--batch", given="".join(f"{revision}:{name}\n" for name in names).encode())
+    texts, at = {}, 0
+    for name in [] if failed else names:
+        end = printed.index(b"\n", at)
+        found = FOUND.fullmatch(printed, at, end)
+        at = end + 1
+        if found:  # anything else, such as a file the revision does not hold, has nothing after it
+            size = int(found.group(2))
+            if found.group(1) == b"blob":
+                texts[name] = printed[at:at + size].decode("utf-8", "replace")
+            at += size + 1
+    return texts
+
+
 def missing(repo, revision, lines, sketches=None):
     """The share of these lines, {path: fingerprints}, that the files of a commit do not hold. A file that is gone has
     lost all its lines. A line edited a little is still held: where `sketches`, {fingerprint: sketch}, has a line's
     sketch, a line of the file near it holds it. None when none of the lines lies in the repository."""
     total = gone = 0
-    for path, wanted in lines.items():
-        name = inside(repo, path)
-        if name is None or not wanted:
-            continue
-        failed, text = git(repo, "show", f"{revision}:{name}")
+    named = [(name, wanted) for name, wanted in ((inside(repo, path), wanted) for path, wanted in lines.items()) if name is not None and wanted]
+    texts = blobs(repo, revision, {name for name, _ in named})
+    for name, wanted in named:
+        text = texts.get(name)
         total += len(wanted)
-        lost = wanted if failed else wanted - prints(text)
-        if lost and not failed and sketches:
+        lost = wanted if text is None else wanted - prints(text)
+        if lost and text is not None and sketches:
             # The file's lines that are none of the wanted ones may be them edited a little.
-            there = {place: sketch(line) for place, line in enumerate(text.split("\n")) if sketch(line) and fingerprint(line) not in wanted}
-            lost -= twins(lost, sketches, there).keys()
+            others = {place: sketch(line) for place, line in enumerate(text.split("\n")) if sketch(line) and fingerprint(line) not in wanted}
+            lost -= twins(lost, sketches, others).keys()
         gone += len(lost)
     return Fraction(gone, total) if total else None
 
@@ -306,11 +334,19 @@ def default_branch(repo):
 
 def committed(repo, commit):
     """When a commit was made, or None when it cannot be read."""
-    failed, seconds = git(repo, "show", "--no-patch", "--format=%ct", commit + "^{commit}")
     try:
-        return None if failed else datetime.fromtimestamp(int(seconds), timezone.utc)
-    except ValueError:
+        return made(repo, commit)
+    except (LookupError, ValueError):
         return None
+
+
+@lru_cache(maxsize=4096)
+def made(repo, commit):
+    """When a commit was made. One not fetched yet raises, so that a later read finds it."""
+    failed, seconds = git(repo, "show", "--no-patch", "--format=%ct", commit + "^{commit}")
+    if failed:
+        raise LookupError(commit)
+    return datetime.fromtimestamp(int(seconds), timezone.utc)
 
 
 def arrived(repo, main, since, lines, sketches=None):
@@ -328,15 +364,17 @@ def merged(repo, commit, main=None, lines=None, found=False, sketches=None):
     sketches; `found` says that the commit is one a person made of the agent's work."""
     main = main or default_branch(str(repo))
     failed, name = git(repo, "rev-parse", "--verify", "--quiet", commit + "^{commit}")
-    if failed or not main or git(repo, "rev-parse", "--verify", "--quiet", main)[0]:
+    lost, tip = git(repo, "rev-parse", "--verify", "--quiet", main) if main else (1, "")
+    if failed or lost:
         return "not known"
     name = name.strip()
     # The message git writes for a revert names the commit. A revert made by hand is found by its lines, below.
     if git(repo, "log", main, "--format=%H", "--fixed-strings", f"--grep=This reverts commit {name}")[1].strip():
         return "reverted"
-    own = list(changed(repo, name))
+    # Where the result's own lines are not known, they are those the commit added, and the commit shows their text.
+    own = None if lines else list(changed(repo, name))
     wanted = lines or by_path(own, "+")
-    sketches = {**sketched(own), **(sketches or {})}  # the commit shows the text of the lines it added
+    sketches = sketched(own) if own is not None else sketches or {}
     # A person committed the agent's work: did the agent's own lines get into that commit?
     if found and lines and (missing(repo, name, lines, sketches) or 0) > REWORKED:
         landed = "reworked"
@@ -352,10 +390,20 @@ def merged(repo, commit, main=None, lines=None, found=False, sketches=None):
         if there is None:
             return "not merged yet"
         landed = "reworked" if (missing(repo, there, wanted, sketches) or 0) > REWORKED else "merged as it was"
-    return undone(repo, main, name, wanted, own, sketches) or landed
+    return undone(repo, tip.strip(), name, wanted, sketches, own) or landed
 
 
-def undone(repo, main, commit, lines, own, sketches):
+@lru_cache(maxsize=256)
+def removals(repo, tip, since, until, names):
+    """The commits of a branch, from the commit `tip` back, made in a stretch of time and touching these files, oldest
+    first, each with the lines it took out of them: [(commit, {path: fingerprints})]. Read once for a branch as it
+    stands, as the results of one piece of work ask for the same."""
+    failed, log = git(repo, "log", tip, "--format=%x00%H", "--unified=0", f"--since={since}", f"--until={until}", "--", *names)
+    pieces = [] if failed else [one.partition("\n") for one in log.split("\0")[:0:-1]]  # git lists the newest first
+    return [(name, by_path(diff(text), "-")) for name, _, text in pieces]
+
+
+def undone(repo, tip, commit, lines, sketches, own=None):
     """Was the work undone on the main branch, whatever the message of the commit that did it says? A later commit,
     within WINDOW of the work's, reverts it when it takes out more than half of the lines the work added and puts back
     more than half of those it took out, even with lines of its own besides. Lines taken out with other lines in their
@@ -364,8 +412,9 @@ def undone(repo, main, commit, lines, own, sketches):
     lines in their place it is "replaced": a revert or new work, which lines alone cannot tell.
     A revert is about the work. Lines it puts in again anywhere were moved, a file it renamed was not taken out, and a
     line it edited a little is still there. And most of what it takes out was added by the work's commit: a commit that
-    clears away far more, such as a part of the product, is new work. `own` are the work commit's changes, and
-    `sketches` the lines' sketches. None when no commit undid the work.
+    clears away far more, such as a part of the product, is new work. `tip` is the main branch's commit, `sketches`
+    the lines' sketches, and `own` the work commit's changes where they were read already. None when no commit undid
+    the work.
     ponytail: a removal after WINDOW reads as new work; why lines went is for a judge of the words."""
     names = {inside(repo, path): found for path, found in lines.items()}
     names.pop(None, None)
@@ -373,14 +422,14 @@ def undone(repo, main, commit, lines, own, sketches):
     if not names or start is None:
         return None
     total = sum(map(len, names.values()))
-    took = {path: found for path, found in by_path(own, "-").items() if path in names}
-    old = set().union(*took.values())
-    gave = set().union(*by_path(own, "+").values())
-    failed, log = git(repo, "log", main, "--format=%x00%H", "--unified=0", f"--since={start.isoformat()}", f"--until={(start + WINDOW).isoformat()}", "--", *sorted(names))
-    for one in [] if failed else log.split("\0")[:0:-1]:  # git lists the newest first
-        name, _, text = one.partition("\n")
-        if sum(len(found & by_path(diff(text), "-").get(path, set())) for path, found in names.items()) * 2 <= total:
+    took = None
+    for name, out in removals(repo, tip, start.isoformat(), (start + WINDOW).isoformat(), tuple(sorted(names))):
+        if sum(len(found & out.get(path, set())) for path, found in names.items()) * 2 <= total:
             continue
+        if took is None:  # the work's own commit is read only for a commit that may undo it
+            own = list(changed(repo, commit)) if own is None else own
+            took = {path: found for path, found in by_path(own, "-").items() if path in names}
+            old, gave = set().union(*took.values()), set().union(*by_path(own, "+").values())
         # Only the work's files were shown above. The whole commit says what was moved or renamed.
         changes = list(changed(repo, name))
         back = by_path(changes, "+")
