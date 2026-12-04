@@ -12,6 +12,7 @@ VERSION = 1
 KINDS = frozenset({"turn_start", "turn_end", "message", "call_start", "call_end", "ask", "answer", "usage", "result", "stage"})
 COMMON = ("kind", "task", "turn", "at")
 COMMIT = re.compile(r"[0-9a-fA-F]{7,64}")
+SKETCH = re.compile(r"[0-9a-f]{16}")  # a sketch is read as a number, so nothing else may stand for one
 
 
 def read(folder):
@@ -108,6 +109,9 @@ def checked(event):
         lines = event.get(name)
         if lines is not None and not (isinstance(lines, dict) and all(isinstance(found, list) and all(isinstance(one, str) for one in found) for found in lines.values())):
             raise ValueError(f"{name} is not a table of line fingerprints by file")
+    sketches = event.get("sketches")
+    if sketches is not None and not (isinstance(sketches, dict) and all(isinstance(mark, str) and isinstance(one, str) and SKETCH.fullmatch(one) for mark, one in sketches.items())):
+        raise ValueError("sketches is not a table of line sketches by fingerprint")
     # The commit is handed to git as an argument, where anything but a commit's name could be read as an option.
     if event["kind"] == "result" and event.get("commit") is not None and not (isinstance(event["commit"], str) and COMMIT.fullmatch(event["commit"])):
         raise ValueError(f"commit is not a commit's name: {event['commit']!r}")

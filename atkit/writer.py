@@ -9,7 +9,7 @@ import re
 import threading
 
 from atkit.events import VERSION, checked, unfinished
-from atkit.kept import prints, short
+from atkit.kept import fingerprint, prints, short, sketch
 
 # ponytail: one lock for every file, so that two writers of one task in a process never mix their lines. Use one for
 # each file when that slows a harness. Two processes must not write one task at the same time.
@@ -63,10 +63,11 @@ def ready(file):
 
 def wrote(changes):
     """The fields of a `call_end` that changed files, from {path: (text before, text after)}. None stands for a file
-    that is not there. A path is absolute, or from the repository's root. The event holds the paths and the
-    fingerprints of the lines that came and went, and none of the text."""
-    fields = {"wrote": True, "files": list(changes), "added": {}, "removed": {}}
+    that is not there. A path is absolute, or from the repository's root. The event holds the paths, the fingerprints
+    of the lines that came and went and the sketches of those that came, and none of the text."""
+    fields = {"wrote": True, "files": list(changes), "added": {}, "removed": {}, "sketches": {}}
     for path, (before, after) in changes.items():
         old, new = prints(before or ""), prints(after or "")
         fields["added"][path], fields["removed"][path] = sorted(new - old), sorted(old - new)
+        fields["sketches"].update((fingerprint(line), sketch(line)) for line in (after or "").split("\n") if fingerprint(line) in new - old)
     return fields

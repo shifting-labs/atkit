@@ -3,6 +3,7 @@
 import contextlib
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+from fractions import Fraction
 import io
 import json
 import os
@@ -124,12 +125,15 @@ class TestCheck(unittest.TestCase):
 
 
 LINES = ("alpha = compute(1)", "beta = compute(2)", "gamma = compute(3)", "delta = compute(4)")
+SKETCHED = "13a852f14a859409"  # the sketch of LINES[0]
+EDITED = tuple(line.replace(")", "0)") for line in LINES)  # each line edited a little: compute(10) for compute(1)
 
 
 def wrote(seconds, path, added=(), removed=(), task="t"):
-    """A call that wrote a file, naming the lines it added and removed by their fingerprints."""
+    """A call that wrote a file, naming the lines it added and removed by their fingerprints, with the added ones' sketches."""
     events = call(f"edit{seconds}", seconds, seconds + 1, task=task, wrote=True)
-    events[1].update(files=[path], added={path: [kept.fingerprint(line) for line in added]}, removed={path: [kept.fingerprint(line) for line in removed]})
+    events[1].update(files=[path], added={path: [kept.fingerprint(line) for line in added]}, removed={path: [kept.fingerprint(line) for line in removed]},
+                     sketches={kept.fingerprint(line): kept.sketch(line) for line in added})
     return events
 
 
@@ -160,14 +164,36 @@ class TestLines(unittest.TestCase):
         self.assertEqual(self.again(wrote(200, "app.py", ["something else entirely"])).signals["again"], "left alone")
         self.assertEqual(self.again().signals["again"], "left alone")
 
-    def test_a_third_of_its_lines_gone_later_makes_it_rewritten(self):
-        one = self.again(wrote(200, "app.py", ["a better alpha line"], LINES[:1]))
+    def test_a_line_s_sketch_is_the_same_in_every_language_and_near_after_a_little_edit(self):
+        # A value for a harness in another language to check its own against.
+        self.assertEqual(kept.sketch("alpha = compute(1)"), SKETCHED)
+        self.assertEqual(kept.sketch(" \talpha = compute(1)\r\n"), SKETCHED)
+        self.assertEqual([kept.sketch(short) for short in ("}", "    else:")], [None, None])
+        self.assertLessEqual(kept.apart(SKETCHED, kept.sketch(EDITED[0])), kept.NEAR)
+        self.assertGreater(min(kept.apart(SKETCHED, kept.sketch(other)) for other in ("a better alpha line", "result = fetch_from_server()")), kept.NEAR)
+        # Lines alike are each their own: one edited copy stands for one line, the nearest.
+        marks = {kept.fingerprint(line): kept.sketch(line) for line in LINES}
+        self.assertEqual(kept.twins(set(marks), marks, {"copy": kept.sketch(EDITED[0])}), {kept.fingerprint(LINES[0]): "copy"})
+
+    def test_more_than_half_of_its_lines_gone_later_makes_it_rewritten(self):
+        one = self.again(wrote(200, "app.py", ["a better alpha line", "a better beta line"], LINES[:2]))
         self.assertEqual((one.signals["again"], one.label), ("rewritten", "not kept"))
-        # One line of four is under a third.
-        four = self.again(wrote(200, "app.py", [], LINES[:1]), first=wrote(10, "app.py", LINES))
+        # Two lines of four are not more than half.
+        four = self.again(wrote(200, "app.py", [], LINES[:2]), first=wrote(10, "app.py", LINES))
         self.assertEqual(four.signals["again"], "left alone")
         # The same lines in another file are not this result's lines.
         self.assertEqual(self.again(wrote(200, "other.py", [], LINES[:3])).signals["again"], "left alone")
+
+    def test_a_line_edited_a_little_is_still_there(self):
+        # Each line changed by a character, as when a number is fixed: the work stays.
+        edited = EDITED[:3]
+        self.assertEqual(self.again(wrote(200, "app.py", edited, LINES[:3])).signals["again"], "left alone")
+        # Edited a little and then taken out, it is gone.
+        self.assertEqual(self.again(wrote(200, "app.py", edited, LINES[:3]), wrote(300, "app.py", [], edited)).signals["again"], "rewritten")
+        # Without sketches nothing tells an edit from a new line.
+        bare = wrote(200, "app.py", edited, LINES[:3])
+        del bare[1]["sketches"]
+        self.assertEqual(self.again(bare).signals["again"], "rewritten")
 
     def test_a_line_taken_out_and_put_back_is_still_there(self):
         self.assertEqual(self.again(wrote(200, "app.py", [], LINES[:2]), wrote(300, "app.py", LINES[:2])).signals["again"], "left alone")
@@ -326,20 +352,112 @@ class TestRepository(unittest.TestCase):
         (one,) = atkit.results(self.named(*LINES[:3]), repo=self.repo)
         self.assertEqual((one.found, one.signals["merged"]), (False, "not known"))
 
-    def test_exactly_a_third_gone_is_reworked_and_just_under_is_not(self):
-        self.commit("one line of three changed", {"app.py": "\n".join(LINES[:2]) + "\nmy own gamma line\n"}, date="2026-01-01T01:00:00+00:00")
-        self.assertEqual(next(atkit.results(self.named(*LINES[:3]), repo=self.repo)).signals["merged"], "reworked")
-        self.assertEqual(next(atkit.results(self.named(*LINES), repo=self.repo)).signals["merged"], "reworked")  # two of four
+    def test_work_committed_in_pieces_is_tied_to_the_commit_that_holds_the_most_of_it(self):
+        # Half of the work goes in first, with another change to the file, and the rest just after.
+        self.commit("another change, with half of the work", {"app.py": "\n".join(LINES[:2]) + "\n"}, date="2026-01-01T00:30:00+00:00")
+        whole = self.commit("the rest of the work", {"app.py": "\n".join(LINES) + "\n"}, date="2026-01-01T00:40:00+00:00")
+        (one,) = atkit.results(self.named(*LINES), repo=self.repo)
+        self.assertEqual((one.commit, one.signals["merged"], one.label), (whole, "merged as it was", "kept"))
+
+    def adds_lines(self):
+        """A commit on the main branch, on the first of January, that only adds four lines to app.py."""
+        return self.commit("the work adds four lines", {"app.py": "def add(a, b):\n    return a + b\n" + "\n".join(LINES) + "\n"}, date="2026-01-01T00:00:00+00:00")
+
+    def test_a_revert_made_by_hand_is_found_by_its_lines(self):
+        name = self.commit("the work changes a line and adds three", {"app.py": "def add(a, b):\n    return b + a\n" + "\n".join(LINES[:3]) + "\n"})
+        self.assertEqual(kept.merged(self.repo, name, "main"), "merged as it was")
+        # Put back as it was, with a line of its own besides, by a commit that says nothing of a revert.
+        self.commit("tidy up app.py", {"app.py": "def add(a, b):\n    return a + b\n# a note of my own here\n"})
+        self.assertEqual(kept.merged(self.repo, name, "main"), "reverted")
+
+    def test_lines_taken_out_with_nothing_in_their_place_are_reverted(self):
+        name = self.adds_lines()
+        self.commit("drop half", {"app.py": "def add(a, b):\n    return a + b\n" + "\n".join(LINES[:2]) + "\n"}, date="2026-01-02T00:00:00+00:00")
+        self.assertEqual(kept.merged(self.repo, name, "main"), "merged as it was")  # half is not more than half
+        self.commit("drop the rest", {"app.py": "def add(a, b):\n    return a + b\n# one line of my own\n"}, date="2026-01-02T01:00:00+00:00")
+        self.assertEqual(kept.merged(self.repo, name, "main"), "merged as it was")  # each took out half
+        name = self.adds_lines()
+        self.commit("drop it all", {"app.py": "def add(a, b):\n    return a + b\n# one line of my own\n"}, date="2026-01-03T00:00:00+00:00")
+        self.assertEqual(kept.merged(self.repo, name, "main"), "reverted")
+
+    def test_lines_taken_out_with_others_in_their_place_may_be_a_revert_or_new_work(self):
+        name = self.adds_lines()
+        self.commit("another way", {"app.py": "def add(a, b):\n    return a + b\nepsilon = other(1)\nzeta = other(2)\n"}, date="2026-01-02T00:00:00+00:00")
+        self.assertEqual(kept.merged(self.repo, name, "main"), "replaced")
+        self.assertEqual(kept.label({**GOOD, "merged": "replaced"}), "not clear")
+
+    def test_lines_edited_a_little_later_are_not_taken_out(self):
+        name = self.adds_lines()
+        self.commit("fix a number in each", {"app.py": "def add(a, b):\n    return a + b\n" + "\n".join(EDITED) + "\n"}, date="2026-01-02T00:00:00+00:00")
+        self.assertEqual(kept.merged(self.repo, name, "main"), "merged as it was")
+
+    def test_a_revert_of_a_small_change_is_found(self):
+        # The work's line and the old one it replaced are near each other. Putting the old one back is still a revert.
+        name = self.commit("the work", {"app.py": "def add(a, b):\n    return a + b + 0\n"}, date="2026-01-01T00:00:00+00:00")
+        self.commit("put it back", {"app.py": "def add(a, b):\n    return a + b\n"}, date="2026-01-02T00:00:00+00:00")
+        self.assertEqual(kept.merged(self.repo, name, "main"), "reverted")
+
+    def test_lines_taken_out_more_than_a_week_on_are_new_work(self):
+        name = self.adds_lines()
+        self.commit("drop it", {"app.py": "def add(a, b):\n    return a + b\n"}, date="2026-01-09T00:00:00+00:00")
+        self.assertEqual(kept.merged(self.repo, name, "main"), "merged as it was")
+
+    def test_a_changed_line_rewritten_later_is_new_work(self):
+        # Changed on Monday and rewritten on Thursday for a new wish: nothing of the old is put back, so Monday's work was kept.
+        name = self.commit("monday", {"app.py": "def add(a, b):\n    return b + a  # monday\n"}, date="2026-01-05T00:00:00+00:00")
+        self.commit("thursday", {"app.py": "def add(a, b):\n    return sum((a, b))  # thursday\n"}, date="2026-01-08T00:00:00+00:00")
+        self.assertEqual(kept.merged(self.repo, name, "main"), "merged as it was")
+
+    def test_lines_moved_to_another_file_or_a_file_renamed_are_not_taken_out(self):
+        name = self.adds_lines()
+        self.commit("move them", {"app.py": "def add(a, b):\n    return a + b\n", "more.py": "\n".join(LINES) + "\n"}, date="2026-01-02T00:00:00+00:00")
+        self.assertEqual(kept.merged(self.repo, name, "main"), "merged as it was")
+        name = self.commit("the work adds a file", {"work.py": "\n".join(LINES) + "\n"}, date="2026-01-03T00:00:00+00:00")
+        self.git("mv", "work.py", "renamed.py")
+        self.git("commit", "--quiet", "--message", "rename it", date="2026-01-04T00:00:00+00:00")
+        self.assertEqual(kept.merged(self.repo, name, "main"), "merged as it was")
+
+    def test_clearing_away_far_more_than_the_work_is_new_work(self):
+        name = self.adds_lines()
+        part = {f"part{n}.py": "\n".join(f"part_{n}_line = value({k})" for k in range(5)) + "\n" for n in range(3)}
+        self.commit("a part of the product", part, date="2026-01-01T12:00:00+00:00")
+        self.commit("remove that part of the product", {"app.py": "def add(a, b):\n    return a + b\n"}, remove=list(part), date="2026-01-02T00:00:00+00:00")
+        self.assertEqual(kept.merged(self.repo, name, "main"), "merged as it was")
+
+    def test_a_commit_that_moves_lines_does_not_undo_itself(self):
+        self.commit("four lines", {"app.py": "\n".join(LINES) + "\n"}, date="2025-12-31T00:00:00+00:00")
+        name = self.commit("the work moves them", {"app.py": "\n".join(reversed(LINES)) + "\n"}, date="2026-01-01T00:00:00+00:00")
+        self.assertEqual(kept.merged(self.repo, name, "main"), "merged as it was")
+
+    def test_more_than_half_gone_is_reworked_and_exactly_half_is_not(self):
+        self.commit("two lines of four changed", {"app.py": "\n".join(LINES[:2]) + "\nmy own gamma line\nmy own delta line\n"}, date="2026-01-01T01:00:00+00:00")
+        self.assertEqual(next(atkit.results(self.named(*LINES[1:]), repo=self.repo)).signals["merged"], "reworked")  # two of three
+        self.assertEqual(next(atkit.results(self.named(*LINES), repo=self.repo)).signals["merged"], "merged as it was")  # two of four
         self.assertEqual(next(atkit.results(self.named(*LINES[:2]), repo=self.repo)).signals["merged"], "merged as it was")  # none of two
+
+    def test_a_commit_that_holds_the_lines_edited_a_little_holds_them(self):
+        self.commit("the person fixes a number in each", {"app.py": "\n".join(EDITED[:3]) + "\n"}, date="2026-01-01T01:00:00+00:00")
+        events = self.named(*LINES[:3])
+        # Without sketches the commit holds none of the lines, and is not the result's.
+        self.assertEqual(next(atkit.results(events, repo=self.repo)).found, False)
+        events[2]["sketches"] = {kept.fingerprint(line): kept.sketch(line) for line in LINES[:3]}
+        (one,) = atkit.results(events, repo=self.repo)
+        self.assertEqual((one.found, one.signals["merged"], one.label), (True, "merged as it was", "kept"))
+        # A line that is there as it was holds itself alone, and not also a lost line like it.
+        self.commit("one line", {"one.py": EDITED[0] + "\n"}, date="2026-01-01T02:00:00+00:00")
+        both = {kept.fingerprint(line): kept.sketch(line) for line in (EDITED[0], LINES[0])}
+        self.assertEqual(kept.missing(self.repo, "HEAD", {"one.py": set(both)}, both), Fraction(1, 2))
 
     def test_a_line_is_the_same_in_git_as_in_the_events(self):
         odd = "alpha = \rcompute(1)\nbeta = \u2028compute(2)\ngamma = \x0ccompute(3) é\r\n"
+        # A diff marks each line with + or -, so these two show as "+++counter" and "+-- a comment" there.
+        odd += "++counter_value;\n-- a comment line\n"
         (self.repo / "odd.py").write_bytes(odd.encode())
         self.git("add", "--all")
         self.git("commit", "--quiet", "--message", "odd lines")
         name = self.git("rev-parse", "HEAD")
-        self.assertEqual((kept.missing(self.repo, name, {"odd.py": kept.prints(odd)}), len(kept.prints(odd))), (0, 3))
-        self.assertEqual(kept.added_by(self.repo, name), {"odd.py": kept.prints(odd)})
+        self.assertEqual((kept.missing(self.repo, name, {"odd.py": kept.prints(odd)}), len(kept.prints(odd))), (0, 5))
+        self.assertEqual(kept.by_path(kept.changed(self.repo, name), "+"), {"odd.py": kept.prints(odd)})
 
     def test_a_squash_merge_is_found_by_its_lines(self):
         name = self.work("four lines", {"app.py": "\n".join(LINES) + "\n"})
@@ -351,13 +469,13 @@ class TestRepository(unittest.TestCase):
         self.assertEqual(kept.merged(self.repo, name), "merged as it was")
 
     def test_a_squash_merge_that_changed_the_work_is_reworked(self):
-        name = self.work("four lines", {"app.py": "\n".join(LINES) + "\n"})
+        name = self.work("three lines", {"app.py": "\n".join(LINES[:3]) + "\n"})
         # Someone else's change to the file comes first and holds none of the work: it is not where the work arrived.
         self.commit("another change to the file", {"app.py": "nothing of the agent's here\n"})
         self.assertEqual(kept.merged(self.repo, name), "not merged yet")
-        self.commit("squashed, with half of it changed", {"app.py": "\n".join(LINES[:2]) + "\nsomething else here\nand another line\n"})
+        self.commit("squashed, with most of it changed", {"app.py": LINES[0] + "\nsomething else here\nand another line\n"})
         self.assertEqual(kept.merged(self.repo, name), "reworked")
-        self.commit("the rest put back later", {"app.py": "\n".join(LINES) + "\n"})
+        self.commit("the rest put back later", {"app.py": "\n".join(LINES[:3]) + "\n"})
         self.assertEqual(kept.merged(self.repo, name), "reworked")
 
     def test_lines_that_were_on_the_main_branch_before_the_work_are_not_its_arrival(self):
@@ -663,6 +781,8 @@ class TestRead(unittest.TestCase):
                             ((header, '{"kind": "call_start", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "name": "pytest"}'), "a call needs an id"),
                             ((header, '{"kind": "call_end", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "id": "c", "files": "app.py"}'), "files is not a list of paths"),
                             ((header, '{"kind": "call_end", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "id": "c", "added": ["3fa9c1d2aa"]}'), "added is not a table of line fingerprints by file"),
+                            ((header, '{"kind": "call_end", "task": "t", "turn": 1, "at": "2026-01-01T00:00:00Z", "id": "c", "sketches": {"3fa9c1d2aa": "0x13a852f14a8594"}}'),
+                             "sketches is not a table of line sketches by fingerprint"),
                             ((header, '{"kind": "message", "task": 5, "turn": 1, "at": "2026-01-01T00:00:00Z"}'), "task is not a name: 5"),
                             ((header, '{"kind": "message", "task": "", "turn": 1, "at": "2026-01-01T00:00:00Z"}'), "task is not a name"),
                             ((header, '{"kind": "message", "task": "t", "turn": "1", "at": "2026-01-01T00:00:00Z"}'), "turn is not a whole number: '1'"),
@@ -972,7 +1092,7 @@ class TestClaudeCode(unittest.TestCase):
         self.assertEqual([one.commit for one in atkit.results(events)], ["4f2a9c1", None])
 
     PATCH = [{"lines": ["+alpha = compute(1)", "+beta = compute(2)", "+gamma = compute(3)"]}]
-    FIXED = [{"lines": ["-alpha = compute(1)", "-beta = compute(2)", "+alpha = compute(10)", "+beta = compute(20)"]}]
+    FIXED = [{"lines": ["-alpha = compute(1)", "-beta = compute(2)", "+result_one = fetch_from_server()", "+result_two = parse_the_response()"]}]
     NOTICE = {"promptSource": "system", "origin": {"kind": "task-notification"}, "turnOrigin": "task_notification"}
 
     def test_a_turn_the_harness_starts_goes_on_with_the_same_work(self):
@@ -982,6 +1102,9 @@ class TestClaudeCode(unittest.TestCase):
         waited = (prompt(0), use(1, "a", "Edit", file_path="x"), back(2, "a", structuredPatch=self.PATCH), done(3),
                   prompt(10, **self.NOTICE), use(11, "b", "Edit", file_path="x"), back(12, "b", structuredPatch=self.FIXED),
                   use(13, "c", "Bash", command="git commit -m x"), back(14, "c", stdout="[main 4f2a9c1] x"), done(15))
+        # An edit names the lines it added by fingerprint and sketch, and those it took out by fingerprint.
+        (first, *_) = [event for event in self.read(*waited) if event["kind"] == "call_end"]
+        self.assertEqual((first["sketches"], sorted(first["added"]["x"])), ({kept.fingerprint(line): kept.sketch(line) for line in LINES[:3]}, sorted(map(kept.fingerprint, LINES[:3]))))
         for events in (self.read(*waited), self.read(*waited, prompt(20))):
             (one,) = atkit.results(events)
             self.assertEqual((one.at, one.turn, one.commit, one.signals["again"]), (at(15), 2, "4f2a9c1", "left alone"))
@@ -1477,7 +1600,8 @@ class TestWriter(unittest.TestCase):
         # A line that only moved or was indented is neither added nor removed.
         self.assertEqual(fields, {"wrote": True, "files": ["app.py", "new.py", "gone.py"],
                                   "added": {"app.py": [one(LINES[3])], "new.py": [one(LINES[0])], "gone.py": []},
-                                  "removed": {"app.py": [one(LINES[1])], "new.py": [], "gone.py": [one(LINES[1])]}})
+                                  "removed": {"app.py": [one(LINES[1])], "new.py": [], "gone.py": [one(LINES[1])]},
+                                  "sketches": {one(LINES[3]): kept.sketch(LINES[3]), one(LINES[0]): SKETCHED}})
         self.assertNotIn("compute", json.dumps(fields))
         self.assertEqual(atkit.wrote({"two.py": (None, "\n".join(LINES))})["added"], {"two.py": sorted(map(one, LINES))})
 

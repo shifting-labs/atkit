@@ -22,10 +22,13 @@ SKIPS = re.compile(r"@(pytest\.mark\.)?(skip|xfail)|@Disabled|@Ignore|\.skip\(|\
 DRAWS, SEED = 2000, 1  # a fixed seed, so the same results always give the same range
 GOOD = {"check": "passed", "tests": "not weakened", "merged": "merged as it was"}  # with its lines left alone, these make a result kept
 WINDOW = timedelta(days=7)  # how long after a result a commit of its files still counts as its commit
-# The share of a result's lines that has to be gone for it to count as reworked or rewritten. A fraction and not a
-# float, so that exactly a third is a third.
-REWORKED = Fraction(1, 3)
+# A result is reworked or rewritten when more than this share of its lines is gone: mostly redone, and not fixed here
+# and there. A commit holds a piece of work when it holds at least HOLDS of its lines. Fractions and not floats, so
+# that exactly a half is a half.
+REWORKED = Fraction(1, 2)
+HOLDS = Fraction(1, 3)
 MIN = 8  # a line shorter than this, once stripped, is too common to follow: a lone brace, an else
+NEAR = 12  # the most bits two lines' sketches differ by when one is the other edited a little: about 80% alike
 LOOK = 10  # how many later commits of a result's files are looked at for the one that holds its lines
 
 
@@ -82,6 +85,47 @@ def fingerprint(line):
 def prints(text):
     """The fingerprints of the lines of a text that are long enough to follow. A line ends at a line feed alone."""
     return {fingerprint(line) for line in text.split("\n")} - {None}
+
+
+@lru_cache(maxsize=1 << 16)
+def sketch(line):
+    """A short sketch of a line, as 16 hexadecimal digits, or None for a line too short to follow. A line edited a little
+    has a sketch that differs from the old one's in few bits, and a sketch is not enough to read the line. Every
+    language must give a line the same sketch: of the line as `fingerprint` takes it, each run of three characters
+    (code points), counted once, gives the first 8 bytes of the SHA-1 of its UTF-8 as a number, and each of the
+    sketch's 64 bits is set where it is set in more than half of those numbers.
+    ponytail: about one in four lines that are 80% alike come out further apart than NEAR; a longer sketch is closer."""
+    text = line.strip(" \t\r\n\v\f")
+    if len(text) < MIN:
+        return None
+    runs = [format(int.from_bytes(hashlib.sha1(run.encode(errors="replace"), usedforsecurity=False).digest()[:8], "big"), "064b")
+            for run in {text[place:place + 3] for place in range(len(text) - 2)}]
+    return format(int("".join("1" if column.count("1") * 2 > len(runs) else "0" for column in zip(*runs)), 2), "016x")
+
+
+def apart(one, other):
+    """How many bits two sketches differ by. Within NEAR, one line is the other edited a little."""
+    return (int(one, 16) ^ int(other, 16)).bit_count()
+
+
+def twins(marks, sketches, others):
+    """Which of these lines, by fingerprint, another line is the edited copy of, as {mark: its key}. `sketches` gives
+    the lines' sketches and `others` the other lines', as {key: sketch}. Lines alike, such as a list of calls, are each
+    their own line, so each other line is the copy of one line at most, the nearest it can be."""
+    free = {key: int(one, 16) for key, one in others.items()}
+    pairs = sorted((bits, mark, key) for mark in marks & sketches.keys() for key, code in free.items()
+                   if (bits := (int(sketches[mark], 16) ^ code).bit_count()) <= NEAR)
+    found, taken = {}, set()
+    for bits, mark, key in pairs:
+        if mark not in found and key not in taken:
+            found[mark] = key
+            taken.add(key)
+    return found
+
+
+def sketched(changes, sign="+"):
+    """The sketches of the changed lines with this sign, as {fingerprint: sketch}."""
+    return {fingerprint(text): sketch(text) for path, mark, text in changes if mark == sign and fingerprint(text)}
 
 
 def is_check(start):
@@ -183,12 +227,29 @@ def repository(lines, files, asked=None):
 
 def changed(repo, commit):
     """The lines a commit added and removed, as (path, sign, text). Nothing when the commit cannot be read."""
-    path = ""
-    for line in git(repo, "show", "--format=", "--unified=0", commit)[1].split("\n"):
+    return diff(git(repo, "show", "--format=", "--unified=0", commit)[1])
+
+
+def diff(text):
+    """The lines a diff that git printed added and removed, as (path, sign, text). Only a hunk holds them: the lines
+    before its first one name the files, and an added line can begin with "++" as well as a file's name can."""
+    path, hunk = "", False
+    for line in text.split("\n"):
         if line.startswith("diff --git "):
-            path = line.rpartition(" b/")[2]
-        elif line.startswith(("+", "-")) and not line.startswith(("+++", "---")):
+            path, hunk = line.rpartition(" b/")[2], False
+        elif line.startswith("@@"):
+            hunk = True
+        elif hunk and line[:1] in ("+", "-"):
             yield path, line[0], line[1:]
+
+
+def by_path(changes, sign):
+    """The fingerprints of the changed lines with this sign, as {path: fingerprints}."""
+    lines = defaultdict(set)
+    for path, mark, text in changes:
+        if mark == sign and fingerprint(text):
+            lines[path].add(fingerprint(text))
+    return dict(lines)
 
 
 def tests(repo, commit):
@@ -208,18 +269,10 @@ def tests(repo, commit):
     return "weakened" if any(count < 0 for count in balance.values()) else "not weakened"
 
 
-def added_by(repo, commit):
-    """The lines a commit added, as {path: fingerprints}."""
-    lines = defaultdict(set)
-    for path, sign, text in changed(repo, commit):
-        if sign == "+" and fingerprint(text):
-            lines[path].add(fingerprint(text))
-    return dict(lines)
-
-
-def missing(repo, revision, lines):
+def missing(repo, revision, lines, sketches=None):
     """The share of these lines, {path: fingerprints}, that the files of a commit do not hold. A file that is gone has
-    lost all its lines. None when none of the lines lies in the repository."""
+    lost all its lines. A line edited a little is still held: where `sketches`, {fingerprint: sketch}, has a line's
+    sketch, a line of the file near it holds it. None when none of the lines lies in the repository."""
     total = gone = 0
     for path, wanted in lines.items():
         name = inside(repo, path)
@@ -227,7 +280,12 @@ def missing(repo, revision, lines):
             continue
         failed, text = git(repo, "show", f"{revision}:{name}")
         total += len(wanted)
-        gone += len(wanted) if failed else len(wanted - prints(text))
+        lost = wanted if failed else wanted - prints(text)
+        if lost and not failed and sketches:
+            # The file's lines that are none of the wanted ones may be them edited a little.
+            there = {place: sketch(line) for place, line in enumerate(text.split("\n")) if sketch(line) and fingerprint(line) not in wanted}
+            lost -= twins(lost, sketches, there).keys()
+        gone += len(lost)
     return Fraction(gone, total) if total else None
 
 
@@ -253,42 +311,93 @@ def committed(repo, commit):
         return None
 
 
-def arrived(repo, main, since, lines):
+def arrived(repo, main, since, lines, sketches=None):
     """The commit with which a piece of work reached the main branch when no commit of that name is there, as after a
-    squash merge: the first one on the branch, made at `since` or later, that touches the work's files and holds more
-    than a third of its lines. None when there is none yet. ponytail: the first LOOK commits are looked at."""
+    squash merge: the first one on the branch, made at `since` or later, that touches the work's files and holds the
+    work (HOLDS of its lines). None when there is none yet. ponytail: the first LOOK commits are looked at."""
     names = sorted(name for name in (inside(repo, path) for path in lines) if name is not None)
     failed, commits = git(repo, "log", main, "--format=%H", f"--since={since.isoformat()}", "--", *names) if names and since else (1, "")
-    return next((one for one in ([] if failed else commits.split()[::-1][:LOOK]) if (missing(repo, one, lines) or 0) <= 1 - REWORKED), None)
+    return next((one for one in ([] if failed else commits.split()[::-1][:LOOK]) if (missing(repo, one, lines, sketches) or 0) <= 1 - HOLDS), None)
 
 
-def merged(repo, commit, main=None, lines=None, found=False):
+def merged(repo, commit, main=None, lines=None, found=False, sketches=None):
     """Merged as it was: did the commit reach the main branch as it was? Without `main`, the repository's own
-    default branch is used. `lines` are the lines the result wrote, when its calls named them; `found` says that the
-    commit is one a person made of the agent's work."""
+    default branch is used. `lines` are the lines the result wrote, when its calls named them, and `sketches` their
+    sketches; `found` says that the commit is one a person made of the agent's work."""
     main = main or default_branch(str(repo))
     failed, name = git(repo, "rev-parse", "--verify", "--quiet", commit + "^{commit}")
     if failed or not main or git(repo, "rev-parse", "--verify", "--quiet", main)[0]:
         return "not known"
     name = name.strip()
-    # ponytail: a revert is found by the message git writes for it, so a revert of a rebased copy is missed.
+    # The message git writes for a revert names the commit. A revert made by hand is found by its lines, below.
     if git(repo, "log", main, "--format=%H", "--fixed-strings", f"--grep=This reverts commit {name}")[1].strip():
         return "reverted"
+    own = list(changed(repo, name))
+    wanted = lines or by_path(own, "+")
+    sketches = {**sketched(own), **(sketches or {})}  # the commit shows the text of the lines it added
     # A person committed the agent's work: did the agent's own lines get into that commit?
-    if found and lines and (missing(repo, name, lines) or 0) >= REWORKED:
-        return "reworked"
-    if git(repo, "merge-base", "--is-ancestor", name, main)[0] == 0:
-        return "merged as it was"
+    if found and lines and (missing(repo, name, lines, sketches) or 0) > REWORKED:
+        landed = "reworked"
+    elif git(repo, "merge-base", "--is-ancestor", name, main)[0] == 0:
+        landed = "merged as it was"
     # A rebase or a cherry-pick gives the change a new name on the main branch; git cherry finds it by its patch.
-    if git(repo, "cherry", main, name, name + "^")[1].startswith("-"):
-        return "merged as it was"
-    # A squash merge, or a merge that changed the work, leaves no commit to find on the main branch. So the lines are
-    # looked for there, in the branch as it stood when the work arrived: a change made after that is new work.
-    wanted = lines or added_by(repo, name)
-    there = arrived(repo, main, committed(repo, name), wanted)
-    if there is None:
-        return "not merged yet"
-    return "reworked" if (missing(repo, there, wanted) or 0) >= REWORKED else "merged as it was"
+    elif git(repo, "cherry", main, name, name + "^")[1].startswith("-"):
+        landed = "merged as it was"
+    else:
+        # A squash merge, or a merge that changed the work, leaves no commit to find on the main branch. So the lines
+        # are looked for there, in the branch as it stood when the work arrived: a change made after that is new work.
+        there = arrived(repo, main, committed(repo, name), wanted, sketches)
+        if there is None:
+            return "not merged yet"
+        landed = "reworked" if (missing(repo, there, wanted, sketches) or 0) > REWORKED else "merged as it was"
+    return undone(repo, main, name, wanted, own, sketches) or landed
+
+
+def undone(repo, main, commit, lines, own, sketches):
+    """Was the work undone on the main branch, whatever the message of the commit that did it says? A later commit,
+    within WINDOW of the work's, reverts it when it takes out more than half of the lines the work added and puts back
+    more than half of those it took out, even with lines of its own besides. Lines taken out with other lines in their
+    place, and nothing of the old put back, are new work: a change after the work was accepted. Where the work only
+    added lines there is nothing to put back. Taking them out with little in their place reverts it, and with other
+    lines in their place it is "replaced": a revert or new work, which lines alone cannot tell.
+    A revert is about the work. Lines it puts in again anywhere were moved, a file it renamed was not taken out, and a
+    line it edited a little is still there. And most of what it takes out was added by the work's commit: a commit that
+    clears away far more, such as a part of the product, is new work. `own` are the work commit's changes, and
+    `sketches` the lines' sketches. None when no commit undid the work.
+    ponytail: a removal after WINDOW reads as new work; why lines went is for a judge of the words."""
+    names = {inside(repo, path): found for path, found in lines.items()}
+    names.pop(None, None)
+    start = committed(repo, commit)
+    if not names or start is None:
+        return None
+    total = sum(map(len, names.values()))
+    took = {path: found for path, found in by_path(own, "-").items() if path in names}
+    old = set().union(*took.values())
+    gave = set().union(*by_path(own, "+").values())
+    failed, log = git(repo, "log", main, "--format=%x00%H", "--unified=0", f"--since={start.isoformat()}", f"--until={(start + WINDOW).isoformat()}", "--", *sorted(names))
+    for one in [] if failed else log.split("\0")[:0:-1]:  # git lists the newest first
+        name, _, text = one.partition("\n")
+        if sum(len(found & by_path(diff(text), "-").get(path, set())) for path, found in names.items()) * 2 <= total:
+            continue
+        # Only the work's files were shown above. The whole commit says what was moved or renamed.
+        changes = list(changed(repo, name))
+        back = by_path(changes, "+")
+        anywhere = set().union(*back.values())
+        # A line the work took out and this commit puts back is no edit: that is what a revert does.
+        removed = by_path(changes, "-")
+        out = set().union(*removed.values()) - anywhere
+        out -= twins(out, sketches, {mark: one for mark, one in sketched(changes).items() if mark not in old}).keys()
+        out = {path: found & out for path, found in removed.items()}
+        gone = set().union(*out.values())
+        taken = sum(len(found & out.get(path, set())) for path, found in names.items())
+        if taken * 2 <= total or len(gone & gave) * 2 <= len(gone):
+            continue
+        if took:
+            if sum(len(found & back.get(path, set())) for path, found in took.items()) * 2 > sum(map(len, took.values())):
+                return "reverted"
+        else:
+            return "reverted" if sum(len(back.get(path, ())) for path in names) < taken * HOLDS else "replaced"
+    return None
 
 
 def written(events, after, until):
@@ -311,25 +420,32 @@ def lines_of(events, after, until):
     return {path: found for path, found in lines.items() if found}
 
 
-def rewritten(events, at, lines, until=None):
+def rewritten(events, at, lines, until=None, sketches=None):
     """The share of a result's lines that later calls of the task took out and did not put back, up to `until`: the
-    time the work was committed, after which a change is new work."""
+    time the work was committed, after which a change is new work. A line that a call edited a little, as `sketches`
+    tells, is still there, and its new text stands for it from then on."""
+    sketches = sketches or {}
     alive = {path: set(found) for path, found in lines.items()}
     for event in events:
         if event["kind"] == "call_end" and event["at"] > at and (until is None or event["at"] <= until):
+            added = event.get("added") or {}
             for path, removed in (event.get("removed") or {}).items():
                 if path in alive:
-                    alive[path] -= set(removed)
-            for path, added in (event.get("added") or {}).items():
+                    cut = alive[path] & set(removed)
+                    alive[path] -= cut
+                    alive[path] |= set(twins(cut, sketches, {mark: sketches[mark] for mark in added.get(path, ()) if mark in sketches}).values())
+            for path, found in added.items():
                 if path in alive:
-                    alive[path] |= set(added) & lines[path]
+                    alive[path] |= set(found) & lines[path]
     return 1 - Fraction(sum(map(len, alive.values())), sum(map(len, lines.values())))
 
 
-def later_commit(repo, files, at, lines=None):
-    """The commit a person made of a result: the first one within WINDOW after it, on any branch, that touches its files
-    and, where its lines are known, still holds a third of them or more. Another commit can touch the same files without
-    holding the work at all, so such a commit is passed over. None when there is none."""
+def later_commit(repo, files, at, lines=None, sketches=None):
+    """The commit a person made of a result: of the first LOOK within WINDOW after it, on any branch, that touch its
+    files, the one that holds the most of its lines, the earlier of two that hold as many. Work is often committed in
+    pieces, and a commit of another piece, or of another change to one of the files, can come first. One that holds
+    less than HOLDS of the lines does not hold the work, and where none holds more there is none. Where the lines
+    are not known, it is the first."""
     names = sorted(name for name in (inside(repo, path) for path in files) if name is not None)
     if not names:
         return None
@@ -338,7 +454,14 @@ def later_commit(repo, files, at, lines=None):
     candidates = [] if failed else commits.split()[::-1][:LOOK]  # git lists the newest first
     if not lines:
         return candidates[0] if candidates else None
-    return next((one for one in candidates if (missing(repo, one, lines) or 0) <= 1 - REWORKED), None)
+    best = None
+    for one in candidates:
+        gone = missing(repo, one, lines, sketches) or 0
+        if best is None or gone < best[0]:
+            best = (gone, one)
+        if not gone:
+            break  # none can hold more
+    return best[1] if best and best[0] <= 1 - HOLDS else None
 
 
 def results(events, repo=None, main=None):
@@ -352,6 +475,7 @@ def results(events, repo=None, main=None):
             raise ValueError(f"the events of task {task!r} do not come together")
         seen.add(task)
         own, before = list(group), None
+        sketches = {mark: one for event in own if event["kind"] == "call_end" for mark, one in (event.get("sketches") or {}).items()}
         for result in own:
             # A report that the work is not ready ends nothing: the work goes on, and is a part of what is ready later.
             if result["kind"] != "result" or not result.get("ready"):
@@ -376,14 +500,14 @@ def results(events, repo=None, main=None):
             # A person often commits the agent's work later.
             found = not commit and bool(where)
             if found:
-                commit = later_commit(where, set(files or ()) | set(lines), result["at"], lines)
+                commit = later_commit(where, set(files or ()) | set(lines), result["at"], lines, sketches)
             readable = bool(where and commit)
             # Work is accepted when it is committed. What is changed after that is new work, so the result's lines and
             # files are followed up to its commit, and to the end of the task where it has none.
             until = committed(where, commit) if readable else None
             # Work often goes on in steps on the same files, so the lines are followed where they are known.
             if lines:
-                again = "rewritten" if rewritten(own, result["at"], lines, until) >= REWORKED else "left alone"
+                again = "rewritten" if rewritten(own, result["at"], lines, until, sketches) > REWORKED else "left alone"
             elif files is not None:
                 later = any(event["kind"] == "call_end" and result["at"] < event["at"] and (until is None or event["at"] <= until) and files & set(event.get("files") or ())
                             for event in own)
@@ -391,7 +515,7 @@ def results(events, repo=None, main=None):
             else:
                 again = "not known"
             signals = {"check": check(own, result, counts), "tests": tests(where, commit) if readable else "not known", "again": again,
-                       "merged": merged(where, commit, main, lines, bool(found)) if readable else "not known", "follow_up": follow_up(own, result)}
+                       "merged": merged(where, commit, main, lines, bool(found), sketches) if readable else "not known", "follow_up": follow_up(own, result)}
             yield Result(task, result["turn"], result["at"], commit, signals, label(signals), bool(result.get("implied")), bool(found and commit),
                          tuple(sorted(set(files or ()) | set(lines))), where)
 

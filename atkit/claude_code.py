@@ -16,7 +16,7 @@ import shlex
 import time
 
 from atkit.events import checked
-from atkit.kept import fingerprint, prints
+from atkit.kept import fingerprint, sketch
 
 HOME = Path.home() / ".claude" / "projects"
 WRITERS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
@@ -138,16 +138,19 @@ def harmless(words):
 
 
 def edited(outcome):
-    """The lines an edit added and removed, as two sets of fingerprints, from what the log says of the edit. A file
-    that was created has no patch: all of its lines were added."""
-    added, removed = set(), set()
+    """The lines an edit added and removed, as two sets of fingerprints, and the sketches of those it added, from what
+    the log says of the edit. A file that was created has no patch: all of its lines were added."""
+    added, removed = [], set()
     for hunk in outcome.get("structuredPatch") or ():
         for line in (hunk.get("lines") or ()) if isinstance(hunk, dict) else ():
-            if isinstance(line, str) and line[:1] in ("+", "-"):
-                (added if line[0] == "+" else removed).add(fingerprint(line[1:]))
+            if isinstance(line, str) and line[:1] == "+":
+                added.append(line[1:])
+            elif isinstance(line, str) and line[:1] == "-":
+                removed.add(fingerprint(line[1:]))
     if not added and not removed and isinstance(outcome.get("content"), str):
-        added = prints(outcome["content"])
-    return added - {None}, removed - {None}
+        added = outcome["content"].split("\n")
+    sketches = {fingerprint(line): sketch(line) for line in added if fingerprint(line)}
+    return set(sketches), removed - {None}, sketches
 
 
 def read(folder=None, days=None):
@@ -311,9 +314,11 @@ def session(task, paths):
                 nothing = outcome.get("returnCodeInterpretation") == "No matches found"
                 lines = {}
                 if changed and target:
-                    added, removed = edited(outcome)
-                    # Fingerprints only: enough to tell whether a line is still there, and not enough to read it.
-                    lines = {"files": [target], **({"added": {target: sorted(added)}} if added else {}), **({"removed": {target: sorted(removed)}} if removed else {})}
+                    added, removed, sketches = edited(outcome)
+                    # Fingerprints and sketches only: enough to tell whether a line is still there, or was edited a
+                    # little, and not enough to read it.
+                    lines = {"files": [target], **({"added": {target: sorted(added)}, "sketches": sketches} if added else {}),
+                             **({"removed": {target: sorted(removed)}} if removed else {})}
                 yield event("call_end", at, id=block["tool_use_id"], failed=failed,
                             wrote=True if changed else False if unchanged else None, **({"exit": 1} if nothing else {}), **lines)
             if opening(entry) is not None:

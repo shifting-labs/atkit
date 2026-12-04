@@ -27,9 +27,16 @@ When a command or a subagent that may have written comes after the last test, wh
 first signal is not known.
 
 A result is not kept when its commit was reverted, when it was reworked or rewritten, or when its last check
-failed. It is reworked when a third or more of the lines it wrote are gone from its commit or from the main branch,
-and rewritten when a third or more of them are removed later in the same task, before its commit. It is kept when
-all four signals are good.
+failed. It is reworked when more than half of the lines it wrote are gone from its commit or from the main branch,
+and rewritten when more than half of them are removed later in the same task, before its commit: the work was mostly
+redone. A line edited a little, as by a small fix, is not gone. It is kept when all four signals are good.
+
+A commit is reverted when git's own revert names it, or when a commit on the main branch within a week takes out more
+than half of the lines it added and puts back more than half of those it took out, whatever its message says and even
+with lines of its own besides. Lines it puts in again anywhere were moved, not taken out, and most of what it takes
+out must be the work's: a commit that clears away far more, such as a part of the product, is new work. Where the
+work only added lines, taking most of them out with little in their place reverts it. With other lines in their place the merged signal is "replaced": a revert or new work, which lines alone
+cannot tell, so the result is not clear.
 
 Only what happened before the work was accepted counts against it. Work is accepted when it is committed, and then
 when it reaches the main branch. A change made after that is new work: the lines are followed up to the work's
@@ -129,13 +136,15 @@ harness's notice says how it went, and until that notice comes it is not counted
 passed nor failed.
 
 The agent seldom commits its own work: a person commits it later. So a call that wrote may name its `files` and
-the lines it `added` and `removed`, and a result with no commit is tied to the first commit made within seven days
-after it that touches those files and still holds a third of its lines or more. The report counts such commits
-apart, because a found commit can hold more than the agent's work.
+the lines it `added` and `removed`, and a result with no commit is tied to the commit that holds the most of its
+lines, among the first ten made within seven days after it that touch those files. Work is often committed in
+pieces, so the first such commit may hold only a part, and one that holds less than a third of the lines does not
+hold the work. The report counts such commits apart, because a found commit can hold more than the agent's work.
 
 Work often goes on in steps on the same files, so AtKit follows the lines and not the files. A line is known by a
 short fingerprint of its text, without its indentation: enough to tell whether it is still there, and not enough to
-read it. A line too short to tell apart, such as a lone brace, is not followed. Where calls name only their files, a
+read it. A sketch of its text tells a line edited a little, such as a fixed name or number, from a new line, and is
+not enough to read it either. A line too short to tell apart, such as a lone brace, is not followed. Where calls name only their files, a
 later write to one of them counts as changed again, and such a result is called neither kept nor not kept.
 
 The kept share counts decided results only, and the report says how few of all the results those are. Read it

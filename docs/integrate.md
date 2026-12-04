@@ -77,7 +77,9 @@ A file holds one task, and a task one file. AtKit reads one file at a time and k
 holds one task however long the history is. `atkit.read` and `atkit.results` both give their items one at a time.
 
 A `call_end` that wrote may list the `files` it wrote and the lines it `added` and `removed`, as fingerprints by
-file, and a `result` may name its `repo`. The paths stay in the events on the machine: no report prints them.
+file, and a `result` may name its `repo`. The paths stay in the events on the machine: no report prints them. It may
+also give in `sketches` the sketch of each line it added, by fingerprint. A sketch tells a line edited a little from a
+new one, so that a small fix does not read as the work redone.
 
 A `call_end` may say with `wrote` whether the call could have changed a file: `true` or `false`. Where it says
 nothing, a command or a subagent may have, and a tool did not. A command that may have written after the last test
@@ -97,6 +99,17 @@ The fingerprint of a line is made the same way in every language:
 
 The fingerprint of `alpha = compute(1)` is `d6923c8599`. It names a line and protects nothing. A path in `files`,
 `added` and `removed` is absolute, or from the repository's root.
+
+The sketch of a line is made the same way in every language too:
+
+1. Take the line as for its fingerprint, and leave it out where its fingerprint is left out.
+2. Take each run of three characters in it, each different run once.
+3. Take the SHA-1 of each run in UTF-8, and read its first eight bytes as a number, the first byte highest.
+4. Set each of the sketch's 64 bits where more than half of those numbers have it set, and write the sketch as 16
+   hexadecimal digits in lower case.
+
+The sketch of `alpha = compute(1)` is `13a852f14a859409`. Two lines whose sketches differ in 12 bits or fewer count
+as one line edited a little, about 80% alike. A sketch is not enough to read a line.
 
 A command's `name` is its program alone. One with a space or a slash in it is refused, because names are saved and
 shown, and a command line must never be. Claude Code's reader says `unnamed` wherever the program is not plain.
