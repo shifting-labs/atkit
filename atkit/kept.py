@@ -58,8 +58,10 @@ class Result:
 
 
 def label(signals):
-    """The rule: a strong bad sign decides first, then all four good signs, and every other result is not clear."""
-    if signals["merged"] in ("reverted", "reworked") or signals["again"] == "rewritten" or signals["check"] == "failed":
+    """The rule: a strong bad sign decides first, then all four good signs, and every other result is not clear. The
+    person's words, where the judge read them, are a strong bad sign when they name a bug fix, a redo or a revert."""
+    if (signals["merged"] in ("reverted", "reworked") or signals["again"] == "rewritten" or signals["check"] == "failed"
+            or signals.get("said") in ("bug fix", "redo", "revert")):
         return "not kept"
     # Was the result's work left alone? Where no call names its lines or files, the only sign is whether the person
     # wrote again.

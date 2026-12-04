@@ -109,22 +109,31 @@ for result in atkit.results(events, repo="."):
 
 ## An agent's own logs
 
-With no folder, `atkit report` reads Claude Code's own session logs of the last 14 days, so the first report needs no
-setup. `--days` sets how far back it reads.
+With no folder, `atkit report` reads the agents' own logs of the last 14 days, so the first report needs no setup:
+Claude Code's, in `~/.claude/projects` or the folder `CLAUDE_CONFIG_DIR` names, Codex's, in `~/.codex/sessions` or
+under `CODEX_HOME`, and the events services write in `~/.atkit/events`. Nobody picks a folder. `atkit sources` lists
+what was found, and `--days` sets how far back it reads.
 
 ```sh
 atkit report
 atkit report --days 3
+atkit sources
 ```
 
-Claude Code logs no claim that the work is ready. So the work you asked for counts as one result, where the agent
+Neither agent logs a claim that the work is ready. So the work you asked for counts as one result, where the agent
 last stopped by itself before you wrote again or the session ended. The report counts such results apart as implied.
-The harness often starts a turn by itself, with a notice that a background job has finished, a reminder or a summary.
-Such a turn goes on with the same work and does not end it. Work that changed no file gives no result, nor does work
-the agent was still doing when you wrote. The files tell each result's repository, so `--repo` is not needed.
+The harness often starts a turn by itself, with a notice that a background job has finished, a reminder, a summary or
+a review. Such a turn goes on with the same work and does not end it. Work that changed no file gives no result, nor
+does work the agent was still doing when you wrote. The files tell each result's repository, so `--repo` is not
+needed.
 
-A session that is continued or forked starts a new file with the old one's lines copied into it. A session that
-moves to another folder can save its own lines again, in the same file or in one in that folder. Each line counts
+Codex keeps a record of each command, each change to files and each call of a tool. An agent it starts keeps a file
+of its own that names the session it works for: its work counts for that session, and its words are between agents,
+not yours. A session whose turns have no such records is in a shape AtKit does not know. It is left out, and
+`atkit sources` counts it, so it is never read as a session where nothing was done.
+
+A Claude Code session that is continued or forked starts a new file with the old one's lines copied into it. A session
+that moves to another folder can save its own lines again, in the same file or in one in that folder. Each line counts
 once, in the session that logged it, so the same work is not counted again.
 
 A shell command counts as one that wrote nothing only where that is plain: it reads, or it adds, commits or pushes
@@ -144,12 +153,35 @@ hold the work. The report counts such commits apart, because a found commit can 
 Work often goes on in steps on the same files, so AtKit follows the lines and not the files. A line is known by a
 short fingerprint of its text, without its indentation: enough to tell whether it is still there, and not enough to
 read it. A sketch of its text tells a line edited a little, such as a fixed name or number, from a new line, and is
-not enough to read it either. A line too short to tell apart, such as a lone brace, is not followed. Where calls name only their files, a
-later write to one of them counts as changed again, and such a result is called neither kept nor not kept.
+not enough to read it either. A line too short to tell apart, such as a lone brace, is not followed. Where calls name
+only their files, a later write to one of them counts as changed again, and such a result is called neither kept nor
+not kept.
 
 The kept share counts decided results only, and the report says how few of all the results those are. Read it
 with care: none of these labels has been checked against a person's judgement yet, and a result whose lines were
 rewritten later in the same conversation may have been a step on the way and not a mistake.
+
+## The judge
+
+`atkit report --judge` and `atkit ui --judge` also let a model read what you wrote after each result the lines leave
+open, to find what the lines cannot show: that you reported a bug, asked for a redo, or undid the work. The judge is
+off unless you ask for it, and only then do your words leave the machine.
+
+It reads what you asked and your messages after the result, up to the agent's next result in the session, five at most
+and each up to 2,000 characters: later messages are about later work. It also reads the subjects of the commits made
+in the week after the result that touch its files. It never reads the code or the agent's own words, and every
+agent's, model's and maker's name becomes "the agent". It answers small fix, new wish, bug fix, redo, revert or not
+clear, and quotes the words of yours it rests on. An answer whose quote is in none of your messages counts as not
+clear.
+
+A bug fix, a redo or a revert makes the result not kept. The judge never makes a result kept, and a result the lines
+already call not kept is never sent. Its answer is the signal `said`, beside the lane that gave it, and the report
+counts the results it read and those your words made not kept.
+
+The judge asks through a lane: Claude Code or Codex on this machine, with the sign-in already there. An agent's work
+goes to the other maker's lane where both are installed. Where only its own maker's is, the report counts the result
+as judged by the agent's own maker. Each lane runs with no tools and none of your settings, and saves no session. Four
+questions run at a time, and a lane has five minutes for each.
 
 ## Checking the labels
 
@@ -201,7 +233,8 @@ In a copy of the source, `examples/label_by_hand.py` is a small host of its own,
 
 ## Known limits
 
-- No one has labelled a sample yet, so how often AtKit's labels match a person's own is not known.
+- One person has labelled 60 results of their own. AtKit agrees with them on 63% of the results both decide, with the
+  judge, under the bar of 80%. How often its labels match elsewhere is not known.
 - A write made by a shell command names no file and no line.
 - A tool that writes a file or runs a command without saying so, and a Git hook that edits files, are not seen.
 - A commit the agent made itself during the work is seen only when the command that made it starts with `git`.

@@ -9,7 +9,7 @@ from pathlib import Path
 from atkit import kept, stages
 
 FORMAT, VERSION = "atkit-report", 1
-SIGNALS = ("check", "tests", "again", "merged", "follow_up")
+SIGNALS = ("check", "tests", "again", "merged", "follow_up", "said", "judge")
 
 
 def utc(at):

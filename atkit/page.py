@@ -17,7 +17,7 @@ FILE = Path.home() / ".atkit" / "labels.json"
 BAR = 80  # the agreement, in percent, at which AtKit's labels count as matching a person's
 NAMED = 6  # the files named for a result
 MOST = 10_000  # the bytes the page may send in one answer
-SIGNALS = ("check", "tests", "again", "merged")
+SIGNALS = ("check", "tests", "again", "merged", "said")
 
 
 def load(path):

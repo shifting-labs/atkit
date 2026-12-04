@@ -39,7 +39,7 @@ AtKit needs Python 3.11 or newer, and Git. Its tests run on Linux and macOS, and
 
 ```sh
 pip install agent-test-kit
-atkit report --days 2    # your own Claude Code sessions
+atkit report --days 2    # your own Claude Code and Codex sessions
 ```
 
 Install `agent-test-kit` and not `atkit`, which is another project on PyPI. For an example with made-up events, run

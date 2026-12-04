@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 
-from atkit import claude_code, events, kept, out, page, stages, tally
+from atkit import events, judge, kept, lanes, out, page, sources, stages, tally
 
 LABELS = ("kept", "not kept", "not clear")
 MOST = 12  # the programs and tools shown, the most runs first, and the stuck work shown, the longest stuck first
@@ -28,7 +28,10 @@ def report(results, others=None, called=None, standing=(), now=None):
         lines.append(f"  {'implied, with no claim logged':<32}{implied:>5}")
     for name, count in (("commit found by its files", sum(result.found for result in results)),
                         ("rewritten later in the task", sum(result.signals["again"] == "rewritten" for result in results)),
-                        ("same files changed again", sum(result.signals["again"] == "changed again" for result in results))):
+                        ("same files changed again", sum(result.signals["again"] == "changed again" for result in results)),
+                        ("read by the judge", sum("said" in result.signals for result in results)),
+                        ("not kept by your next words", sum(result.signals.get("said") in ("bug fix", "redo", "revert") for result in results)),
+                        ("judged by the agent's own maker", sum(result.signals.get("judge", "").endswith("(same maker)") for result in results))):
         if count:
             lines.append(f"  {name:<32}{count:>5}")
     lines += [f"  {name:<32}{counts[name]:>5}" for name in LABELS]
@@ -70,6 +73,33 @@ def report(results, others=None, called=None, standing=(), now=None):
     return "\n".join(lines)
 
 
+def listed(rows, days):
+    """The sources found, as text: each with its sessions, those AtKit cannot read, and its folder."""
+    if not rows:
+        return "AtKit found no agent logs: no Claude Code or Codex sessions, and no application's events in ~/.atkit/events."
+    home = str(Path.home())
+    table = [("Source", "Sessions", "Cannot read", "Folder")]
+    table += [(name, str(count), str(unread), str(folder).replace(home, "~", 1)) for name, folder, count, unread in rows]
+    widths = [max(len(row[column]) for row in table) for column in range(4)]
+    lines = [f"Logs AtKit finds by itself, sessions changed in the last {'day' if days == 1 else f'{days} days'}", ""]
+    lines += ["  ".join([row[0].ljust(widths[0]), row[1].rjust(widths[1]), row[2].rjust(widths[2]), row[3]]) for row in table]
+    if any(unread for *_, unread in rows):
+        lines += ["", "Sessions AtKit cannot read are in a version it does not know yet: a newer AtKit may read them."]
+    return "\n".join(lines)
+
+
+def judged(results, makers, parser):
+    """The results with the judge's answers, through the lanes on this machine. It says first how many it will ask about,
+    and where the words go."""
+    found = lanes.available()
+    if not found:
+        parser.error("the judge needs Claude Code or Codex on this machine, to ask through")
+    asked = sum(result.label != "not kept" for result in results)
+    print(f"The judge reads your next words after up to {asked} results, through {' and '.join(lane.name for lane in found)}. "
+          f"Those words go to {' and '.join(lane.maker for lane in found)}.", file=sys.stderr, flush=True)
+    return judge.judge(results, sources.later, found, makers)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="atkit", description="An agent test kit: test coding agents on the work they really did.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -79,16 +109,23 @@ def main(argv=None):
     shared.add_argument("--days", type=int, default=DAYS, help=f"With no folder: the sessions changed in the last so many days (default: {DAYS})")
     shared.add_argument("--repo", type=Path, help="The repository of results whose calls name no file; without one two signals are not known")
     shared.add_argument("--main", help="The branch a result has to reach (default: the repository's own default branch)")
+    shared.add_argument("--judge", action="store_true", help="Also let a model read your next words after each result the lines leave open. "
+                        "Those words go to the maker of the lane that reads them")
     reporting = commands.add_parser("report", parents=[shared], help="Label every result the agent called ready, and count the labels")
     reporting.add_argument("--stuck", type=float, default=stages.STUCK.days, help="The days in one stage after which work counts as stuck (default: %(default)s)")
     reporting.add_argument("--out", type=Path, help="A folder to save the report in too, as JSON files for another program to read")
     paging = commands.add_parser("ui", parents=[shared], help="Open AtKit's page on this machine, to check its labels against your own")
     paging.add_argument("--labels", type=Path, default=page.FILE, help="Where the sample and your answers are kept (default: %(default)s)")
     paging.add_argument("--port", type=int, default=0, help="The port on this machine to serve the page on (default: a free one)")
+    listing = commands.add_parser("sources", help="List the logs AtKit finds by itself")
+    listing.add_argument("--days", type=int, default=DAYS, help=f"Count the sessions changed in the last so many days (default: {DAYS})")
     args = parser.parse_args(argv)
-    if not args.events and not claude_code.HOME.is_dir():
-        parser.error(f"there are no Claude Code logs in {claude_code.HOME}. For another agent, name the folder of its events: atkit {args.command} FOLDER")
-    others, called, moving = Counter(), tally.Tally(), stages.Stages()
+    if args.command == "sources":
+        print(listed(sources.found(args.days), args.days))
+        return 0
+    if not args.events and not sources.found(args.days):
+        parser.error(f"found no agent logs: no Claude Code or Codex sessions, and no application's events in ~/.atkit/events. Name a folder of events: atkit {args.command} FOLDER")
+    others, called, moving, makers = Counter(), tally.Tally(), stages.Stages(), {}
 
     def counted(stream):
         """The same events, with the calls and the kinds AtKit does not read counted on the way past."""
@@ -97,22 +134,26 @@ def main(argv=None):
                 others[event["kind"]] += 1
             called.add(event)
             moving.add(event)
+            if event["kind"] == "turn_start" and event.get("provider"):
+                makers.setdefault(event["task"], event["provider"])
             yield event
 
     try:
         if args.command == "report" and args.out:
             args.out.mkdir(parents=True, exist_ok=True)  # a folder that cannot be made is said before the long reading
         # Events go by one task at a time and only the results are kept, so a long history does not fill memory.
-        source = events.read(args.events) if args.events else claude_code.read(days=args.days)
+        source = events.read(args.events) if args.events else sources.read(args.days)
         if not args.events:
-            print(f"Reading the last {'day' if args.days == 1 else f'{args.days} days'} of Claude Code's logs. This can take several minutes, and a smaller --days takes less.",
+            print(f"Reading the last {'day' if args.days == 1 else f'{args.days} days'} of the agents' own logs. This can take several minutes, and a smaller --days takes less.",
                   file=sys.stderr, flush=True)
         elif args.command == "ui":
             print("Reading the results, which can take a few minutes on a long history.", file=sys.stderr)
         results = list(kept.results(counted(source), args.repo, args.main))
+        if args.judge:
+            results = judged(results, makers, parser)
         if args.command == "ui":
             # What was said around a result is in the agent's log alone; a folder of events holds none of it.
-            page.serve(page.Check(results, args.labels, None if args.events else claude_code.said), args.port)
+            page.serve(page.Check(results, args.labels, None if args.events else sources.said), args.port)
         else:
             # A task whose harness names its stages is one piece of work. For any other, each result is one, and its
             # stage is worked out from the repository.

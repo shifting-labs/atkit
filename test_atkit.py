@@ -11,17 +11,23 @@ from pathlib import Path
 import re
 import runpy
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 
 import atkit
-from atkit import claude_code, cli, events, kept, out, page, stages, writer
+from atkit import claude_code, cli, codex, events, judge, kept, lanes, out, page, sources, stages, writer
+
+# No test reads this machine's own Codex logs or applications' events: a test that wants some makes its own.
+os.environ["CODEX_HOME"] = str(Path(__file__).with_name("no codex here"))
+sources.EVENTS = Path(__file__).with_name("no events here")
 
 START = datetime(2026, 1, 1, tzinfo=timezone.utc)
 EXAMPLES = Path(__file__).parent / "examples" / "events"
@@ -458,6 +464,14 @@ class TestRepository(unittest.TestCase):
         name = self.git("rev-parse", "HEAD")
         self.assertEqual((kept.missing(self.repo, name, {"odd.py": kept.prints(odd)}), len(kept.prints(odd))), (0, 5))
         self.assertEqual(kept.by_path(kept.changed(self.repo, name), "+"), {"odd.py": kept.prints(odd)})
+
+    def test_the_judge_reads_the_subjects_of_the_week_s_commits_on_the_result_s_files(self):
+        self.commit("fix the crash", {"app.py": "x = 1\n"}, date="2026-01-02T00:00:00+00:00")
+        self.commit("something else", {"notes.txt": "x\n"}, date="2026-01-03T00:00:00+00:00")
+        self.commit("much later", {"app.py": "x = 2\n"}, date="2026-01-20T00:00:00+00:00")
+        one = atkit.Result("t1", 1, at(0), None, GOOD, "kept", files=("app.py",), repo=str(self.repo))
+        self.assertEqual(judge.subjects(one), ["fix the crash"])
+        self.assertEqual(judge.subjects(atkit.Result("t1", 1, at(0), None, GOOD, "kept", files=("app.py",))), [])
 
     def test_a_squash_merge_is_found_by_its_lines(self):
         name = self.work("four lines", {"app.py": "\n".join(LINES) + "\n"})
@@ -1432,15 +1446,397 @@ class TestClaudeCode(unittest.TestCase):
         self.assertRegex(printed.getvalue(), r"Results the agent called ready\s+1\n  implied, with no claim logged\s+1\n")
         self.assertRegex(printed.getvalue(), r"s1\s+not clear\s+passed")
         # A long history takes a while, so it says what it is doing before it starts, and apart from the report.
-        self.assertIn("Reading the last day of Claude Code's logs.", said.getvalue())
-        # Where there are no such logs, it says what to do for another agent.
+        self.assertIn("Reading the last day of the agents' own logs.", said.getvalue())
+        # Where it finds no logs at all, it says what to do for another agent.
         claude_code.HOME = claude_code.HOME / "none"
         for command in ("report", "ui"):
             said = io.StringIO()
             with contextlib.redirect_stderr(said), self.assertRaises(SystemExit):
                 cli.main([command])
-            self.assertIn(f"there are no Claude Code logs in {claude_code.HOME}. For another agent, name the folder of its events: atkit {command} FOLDER", said.getvalue())
+            self.assertIn(f"found no agent logs: no Claude Code or Codex sessions, and no application's events in ~/.atkit/events. Name a folder of events: atkit {command} FOLDER",
+                          said.getvalue())
             self.assertNotIn("Reading", said.getvalue())
+
+
+def codex_line(seconds, kind, **payload):
+    return {"timestamp": stamp(seconds), "type": kind, "payload": payload}
+
+
+def codex_meta(ident, parent=None):
+    return codex_line(0, "session_meta", id=ident, session_id=parent or ident, cwd="/no/such/repo", cli_version="0.171.0", **({"parent_thread_id": parent} if parent else {}))
+
+
+def codex_turn(seconds, trigger="composer"):
+    return codex_line(seconds, "event_msg", type="task_started", turn_attribution={"turn_trigger": trigger})
+
+
+def codex_end(seconds, stopped=True):
+    return codex_line(seconds, "event_msg", type="task_complete" if stopped else "turn_aborted")
+
+
+def codex_item(start, end, ident, kind, **fields):
+    milliseconds = int(at(start).timestamp() * 1000), int(at(end).timestamp() * 1000)
+    return codex_line(end, "event_msg", type="item_completed", started_at_ms=milliseconds[0], completed_at_ms=milliseconds[1], item={"id": ident, "type": kind, **fields})
+
+
+def codex_words(seconds, ident, kind, words):
+    return codex_item(seconds, seconds, ident, kind, content=[{"type": "text", "text": words}])
+
+
+def codex_change(start, ident, path="app.py", old=LINES[0], new=LINES[1]):
+    return codex_item(start, start + 1, ident, "FileChange", status="completed", changes={path: {"type": "update", "unified_diff": f"@@ -1 +1 @@\n-{old}\n+{new}\n", "move_path": None}})
+
+
+def codex_command(start, ident, line, code=0, output=""):
+    return codex_item(start, start + 1, ident, "CommandExecution", command=json.dumps(["/bin/zsh", "-lc", line]), exit_code=code, status="completed" if code == 0 else "failed",
+                      aggregated_output=output)
+
+
+class TestCodex(unittest.TestCase):
+    def home(self, **files):
+        """A Codex folder whose sessions folder holds these files, by name, each a list of lines."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        day = Path(folder.name) / "sessions" / "2026" / "01" / "01"
+        day.mkdir(parents=True)
+        for name, lines in files.items():
+            (day / f"rollout-{name}.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+        return Path(folder.name)
+
+    def read(self, **files):
+        return list(codex.read(self.home(**files) / "sessions"))
+
+    WORK = [codex_meta("s1"), codex_line(0, "turn_context", cwd="/no/such/repo", model="model-b"), codex_turn(1), codex_words(1, "u1", "UserMessage", "please fix it"),
+            codex_change(2, "f1"), codex_command(4, "c1", "pytest -q", output="1 passed"), codex_words(6, "a1", "AgentMessage", "done, the tests pass"), codex_end(7)]
+
+    def test_a_turn_that_changed_files_and_stopped_is_an_implied_result(self):
+        events = self.read(s1=[*self.WORK, codex_turn(20), codex_words(20, "u2", "UserMessage", "now the docs")])
+        (result,) = [event for event in events if event["kind"] == "result"]
+        self.assertEqual((result["at"], result["turn"], result["implied"], result["repo"]), (at(7), 1, True, "/no/such/repo"))
+        change = next(event for event in events if event["kind"] == "call_end" and event["id"] == "f1")
+        one = kept.fingerprint
+        self.assertEqual((change["at"], change["wrote"], change["files"], change["added"], change["removed"], change["sketches"]),
+                         (at(3), True, ["app.py"], {"app.py": [one(LINES[1])]}, {"app.py": [one(LINES[0])]}, {one(LINES[1]): kept.sketch(LINES[1])}))
+        test = next(event for event in events if event["kind"] == "call_start" and event["id"] == "c1")
+        self.assertEqual((test["at"], test["type"], test["name"], test["check"]), (at(4), "command", "pytest", True))
+        self.assertNotIn("please", json.dumps([{**event, "at": str(event["at"])} for event in events]))  # no words go into an event
+        (labelled,) = atkit.results(events)
+        self.assertEqual((labelled.signals["check"], labelled.signals["again"]), ("passed", "left alone"))
+        # The session's end ends the work too, as a person writing again does.
+        self.assertEqual(len([event for event in self.read(s1=self.WORK) if event["kind"] == "result"]), 1)
+
+    def test_an_agent_s_own_file_counts_for_its_session_and_its_words_are_no_person_s(self):
+        main = [codex_meta("s1"), codex_turn(1), codex_end(8), codex_turn(20)]
+        agent = [codex_meta("c1", parent="s1"), codex_turn(2), codex_words(2, "u9", "UserMessage", "do the change"), codex_change(3, "f9"), codex_end(5)]
+        events = self.read(s1=main, x1=agent)  # the agent's file comes after the session's own
+        self.assertEqual([event["kind"] for event in events if event["kind"] in ("turn_start", "message", "result")],
+                         ["turn_start", "message", "result", "turn_start", "message"])
+        self.assertEqual({event["task"] for event in events}, {"s1"})
+        # A record kept in two files counts once.
+        twice = self.read(s1=[*main[:2], codex_change(3, "f9"), *main[2:]], x1=agent)
+        self.assertEqual(len([event for event in twice if event["kind"] == "call_start"]), 1)
+
+    def test_a_turn_something_else_starts_goes_on_with_the_work_and_a_stopped_turn_ends_none(self):
+        reviewed = [codex_meta("s1"), codex_turn(1), codex_change(2, "f1"), codex_end(5), codex_turn(6, trigger="guardian_review"), codex_end(9), codex_turn(20)]
+        (result,) = [event for event in self.read(s1=reviewed) if event["kind"] == "result"]
+        self.assertEqual((result["at"], result["turn"]), (at(9), 2))
+        stopped = [codex_meta("s1"), codex_turn(1), codex_change(2, "f1"), codex_end(5, stopped=False), codex_turn(20)]
+        self.assertEqual([event for event in self.read(s1=stopped) if event["kind"] == "result"], [])
+        # A review still at work when the person writes again: the agent had not stopped, so nothing was called ready.
+        busy = [codex_meta("s1"), codex_turn(1), codex_change(2, "f1"), codex_end(5), codex_turn(6, trigger="guardian_review"), codex_turn(20)]
+        self.assertEqual([event for event in self.read(s1=busy) if event["kind"] == "result"], [])
+
+    def test_a_commit_and_the_tokens(self):
+        usage = codex_line(6, "token_usage_record", response_id="r1", usage={"input_tokens": 100, "cached_input_tokens": 60, "output_tokens": 7})
+        lines = [*self.WORK[:-1], codex_command(5, "g1", "git commit -m x", output="[main 4f2a9c1] x\n 1 file changed"), usage, usage, self.WORK[-1]]
+        events = self.read(s1=lines)
+        (result,) = [event for event in events if event["kind"] == "result"]
+        self.assertEqual(result["commit"], "4f2a9c1")
+        (spent,) = [event for event in events if event["kind"] == "usage"]
+        self.assertEqual((spent["model"], spent["input"], spent["cached_input"], spent["output"]), ("model-b", 40, 60, 7))
+
+    def test_a_file_in_another_shape_is_left_out_and_counted(self):
+        home = self.home(s1=self.WORK, s2=[codex_meta("s2"), codex_turn(1), codex_end(5)], s3=[{"type": "something else", "payload": {}}])
+        self.assertEqual({event["task"] for event in codex.read(home / "sessions")}, {"s1"})
+        self.assertEqual(codex.unknown(home / "sessions"), 1)
+        # A session with no turns yet is in no other shape.
+        self.assertEqual(codex.unknown(self.home(s4=[codex_meta("s4")]) / "sessions"), 0)
+
+    def test_what_was_said_around_a_turn(self):
+        # A review's own prompt between the person's messages is no word of the person's.
+        review = [codex_turn(10, trigger="guardian_review"), codex_words(10, "r1", "UserMessage", "review this"), codex_end(12)]
+        home = self.home(s1=[*self.WORK, *review, codex_turn(20), codex_words(20, "u2", "UserMessage", "now the docs")])
+        self.assertEqual(codex.said("s1", 1, home / "sessions"), ("please fix it", "done, the tests pass", "now the docs", None))
+        self.assertEqual(codex.said("s9", 1, home / "sessions"), (None, None, None, None))
+
+    def test_a_command_line_and_a_change_as_codex_records_them(self):
+        self.assertEqual(codex.command(json.dumps(["/bin/zsh", "-lc", "cd /x && pytest -q"])), "cd /x && pytest -q")
+        self.assertEqual(codex.command(json.dumps(["git", "status", "a b"])), "git status 'a b'")
+        self.assertEqual(codex.command("ls -la"), "ls -la")
+        one = kept.fingerprint
+        fields = codex.edits({"new.py": {"type": "add", "content": "\n".join(LINES[:2])}, "old.py": {"type": "delete", "content": LINES[2]}})
+        self.assertEqual((fields["files"], fields["added"], fields["removed"]), (["new.py", "old.py"], {"new.py": sorted(map(one, LINES[:2]))}, {"old.py": [one(LINES[2])]}))
+
+
+class TestSources(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        for module, name, value in ((claude_code, "HOME", self.root / "claude"), (sources, "EVENTS", self.root / "events")):
+            self.addCleanup(setattr, module, name, getattr(module, name))
+            setattr(module, name, value)
+        environ = mock.patch.dict(os.environ, {"CODEX_HOME": str(self.root / "codex")})
+        environ.start()
+        self.addCleanup(environ.stop)
+
+    def app(self, *written):
+        (self.root / "events" / "an-app").mkdir(parents=True)
+        lines = [{"format": "atkit", "version": events.VERSION}, *written]
+        (self.root / "events" / "an-app" / "t1.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+    def codex(self, **files):
+        day = self.root / "codex" / "sessions" / "2026" / "01" / "01"
+        day.mkdir(parents=True, exist_ok=True)
+        for name, lines in files.items():
+            (day / f"rollout-{name}.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+    def test_every_source_is_found_without_naming_a_folder(self):
+        self.assertEqual(sources.found(), [])
+        (self.root / "claude" / "p").mkdir(parents=True)
+        (self.root / "claude" / "p" / "c1.jsonl").write_text("".join(json.dumps(entry, separators=(",", ":")) + "\n" for entry in TestClaudeCode.WORK))
+        self.codex(s1=TestCodex.WORK, s2=[codex_meta("s2"), codex_turn(1)])
+        self.app({"kind": "turn_start", "task": "t1", "turn": 1, "at": "2026-01-01T00:00:00Z"})
+        self.assertEqual([(name, count, unread) for name, _, count, unread in sources.found()], [("Claude Code", 1, 0), ("Codex", 2, 1), ("an-app", 1, 0)])
+        self.assertEqual({event["task"] for event in sources.read()}, {"t1", "c1", "s1"})
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            self.assertEqual(cli.main(["sources", "--days", "100000"]), 0)
+        self.assertRegex(printed.getvalue(), r"Codex\s+2\s+1\s+\S+codex/sessions\n")
+        self.assertIn("a newer AtKit may read them", printed.getvalue())
+
+    def test_a_session_an_application_already_holds_is_not_read_again(self):
+        self.codex(s1=TestCodex.WORK)
+        self.app({"kind": "turn_start", "task": "t1", "turn": 1, "at": "2026-01-01T00:00:00Z", "agent_session": "s1"})
+        self.assertEqual({event["task"] for event in sources.read()}, {"t1"})
+
+    def test_words_come_from_the_log_that_holds_the_session(self):
+        self.codex(s1=[*TestCodex.WORK, codex_turn(20), codex_words(20, "u2", "UserMessage", "now the docs")])
+        self.assertEqual(sources.said("s1", 1), ("please fix it", "done, the tests pass", "now the docs", None))
+        self.assertEqual(sources.later("s1", 1), ("please fix it", ["now the docs"]))
+        self.assertEqual(sources.later("s1", 1, until=1), ("please fix it", []))
+
+
+# A stand-in for an agent's command line: it notes what it was given, and answers as the mode in its environment says.
+STAND_IN = """#!{python}
+import json, os, subprocess, sys, time
+question = sys.stdin.read()
+with open(os.environ["ATKIT_TEST_RECORD"], "a") as record:
+    record.write(json.dumps({{"argv": sys.argv, "cwd": os.getcwd(), "files": os.listdir("."), "question": question}}) + "\\n")
+mode = os.environ["ATKIT_TEST_MODE"]
+if mode == "fail":
+    sys.exit(3)
+if mode == "signed out":
+    print(json.dumps({{"is_error": True, "result": "Failed to authenticate: OAuth session expired"}}))
+    sys.exit(1)
+if mode == "hang":
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    open(os.environ["ATKIT_TEST_CHILD"], "w").write(str(child.pid))
+    time.sleep(60)
+if os.path.basename(sys.argv[0]) == "claude":
+    print(json.dumps({{"type": "result", "is_error": mode == "error", "result": "" if mode == "empty" else "the answer"}}))
+elif mode != "empty":
+    open(sys.argv[sys.argv.index("--output-last-message") + 1], "w").write("the answer")
+"""
+
+
+class TestLanes(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        (self.root / "bin").mkdir()
+        for name in ("claude", "codex"):
+            (self.root / "bin" / name).write_text(STAND_IN.format(python=sys.executable))
+            (self.root / "bin" / name).chmod(0o755)
+        self.record = self.root / "record.jsonl"
+        environ = mock.patch.dict(os.environ, {"PATH": str(self.root / "bin"), "ATKIT_TEST_RECORD": str(self.record), "ATKIT_TEST_MODE": "answer",
+                                               "ATKIT_TEST_CHILD": str(self.root / "child")})
+        environ.start()
+        self.addCleanup(environ.stop)
+
+    def calls(self):
+        return [json.loads(line) for line in self.record.read_text().splitlines()]
+
+    def test_each_lane_answers_from_an_empty_folder_with_no_tools_no_settings_and_no_session(self):
+        found = lanes.available()
+        self.assertEqual([(lane.name, lane.maker) for lane in found], [("Claude Code", "Anthropic"), ("Codex", "OpenAI")])
+        self.assertEqual([lane.ask("what did the person say?") for lane in found], ["the answer", "the answer"])
+        claude, other = self.calls()
+        self.assertEqual(claude["argv"][1:], ["-p", "--safe-mode", "--tools", "", "--no-session-persistence", "--output-format", "json", "--model", "claude-opus-5-5"])
+        self.assertEqual(other["argv"][1:4], ["exec", "--ephemeral", "--skip-git-repo-check"])
+        self.assertEqual([flag in other["argv"] for flag in ("--ignore-user-config", "--ignore-rules")], [True, True])
+        self.assertEqual(other["argv"][other["argv"].index("--sandbox") + 1], "read-only")
+        for one in (claude, other):
+            self.assertEqual((one["files"], one["question"]), ([], "what did the person say?"))
+            self.assertFalse(Path(one["cwd"]).exists())  # removed once it has answered
+        # Codex's answer is kept apart from the folder the agent works in.
+        self.assertNotEqual(Path(other["argv"][other["argv"].index("--output-last-message") + 1]).parent, Path(other["cwd"]))
+        lanes.codex(model="model-c").ask("q")
+        self.assertEqual(self.calls()[-1]["argv"][-3:], ["--model", "model-c", "-"])
+
+    def test_a_lane_that_fails_or_says_nothing_gives_no_answer(self):
+        for mode, lane, words in (("fail", lanes.claude_code(), "claude ended with exit code 3"), ("fail", lanes.codex(), "codex ended with exit code 3"),
+                                  ("error", lanes.claude_code(), "Claude Code gave no answer"), ("empty", lanes.claude_code(), "Claude Code gave no answer"),
+                                  ("empty", lanes.codex(), "Codex gave no answer"),
+                                  ("signed out", lanes.claude_code(), "claude ended with exit code 1: Failed to authenticate: OAuth session expired")):
+            os.environ["ATKIT_TEST_MODE"] = mode
+            with self.assertRaisesRegex(lanes.LaneError, words):
+                lane.ask("q")
+
+    def test_a_lane_out_of_time_is_stopped_with_all_it_started(self):
+        os.environ["ATKIT_TEST_MODE"] = "hang"
+        began = time.monotonic()
+        with self.assertRaisesRegex(lanes.LaneError, "claude gave no answer within 5 seconds"):
+            lanes.claude_code(limit=5).ask("q")  # time enough for a busy machine to start the stand-in
+        self.assertLess(time.monotonic() - began, 20)
+        child = int((self.root / "child").read_text())
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            os.kill(child, signal.SIGKILL)
+            self.fail("what the lane started was left running")
+
+    def test_no_lane_where_no_agent_is_installed(self):
+        os.environ["PATH"] = str(self.root / "nothing")
+        self.assertEqual((lanes.available(), lanes.claude_code(), lanes.codex()), ([], None, None))
+
+
+class TestJudge(unittest.TestCase):
+    # What the person asked for in turn 1 of a task, and the messages they sent after it.
+    # Each message with the turn it starts.
+    WORDS = {("t1", 1): ("please add the export", [(2, "Codex's export crashes on empty files, fix it")]),
+             ("t3", 1): ("please add the export", [(2, "looks good, now add a button"), (3, "the export you wrote crashes, fix it")])}
+
+    def said(self, task, turn, until=None):
+        asked, messages = self.WORDS.get((task, turn), (None, []))
+        return asked, [message for number, message in messages if until is None or number <= until]
+
+    def lane(self, name, maker, reply):
+        """A lane that notes each question and gives this reply, or raises it."""
+        asked = []
+
+        def ask(question):
+            asked.append(question)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        return lanes.Lane(name, maker, ask), asked
+
+    def result(self, label="kept", task="t1", **signals):
+        return atkit.Result(task, 1, at(0), "4f2a9c1", {**GOOD, **signals}, label)
+
+    def test_a_bug_the_person_names_makes_a_result_not_kept(self):
+        lane, asked = self.lane("Judge O", "OpenAI", '{"answer": "bug fix", "quote": "the agent\'s export crashes on empty files"}')
+        (one,) = judge.judge([self.result()], self.said, [lane], {"t1": "anthropic"})
+        self.assertEqual((one.label, one.signals["said"], one.signals["judge"]), ("not kept", "bug fix", "Judge O"))
+        # It read the person's words with every name made "the agent", and never the agent's own words.
+        self.assertIn("<message>the agent's export crashes on empty files, fix it</message>", asked[0])
+        self.assertIn("<asked>please add the export</asked>", asked[0])
+        self.assertNotRegex(asked[0], r"(?i)codex|claude")
+
+    def test_a_bug_named_in_a_later_message_is_found_and_a_quote_must_lie_in_one_message(self):
+        lane, asked = self.lane("Judge O", "OpenAI", '{"answer": "bug fix", "quote": "the export you wrote crashes"}')
+        (one,) = judge.judge([self.result(task="t3")], self.said, [lane])
+        self.assertEqual((one.label, one.signals["said"]), ("not kept", "bug fix"))
+        self.assertIn("<message>looks good, now add a button</message>\n<message>the export you wrote crashes, fix it</message>", asked[0])
+        self.assertEqual(judge.answer('{"answer": "bug fix", "quote": "add a button the export"}', ["now add a button", "the export crashes"]), "not clear")
+        # Where the agent's next result came at turn 2, the messages after it are about later work, and are not read.
+        lane, asked = self.lane("Judge O", "OpenAI", '{"answer": "bug fix", "quote": "the export you wrote crashes"}')
+        (one,) = judge.judge([self.result(task="t3")], self.said, [lane], among=[self.result(task="t3"), atkit.Result("t3", 2, at(50), None, GOOD, "kept")])
+        self.assertEqual((one.label, one.signals["said"]), ("kept", "not clear"))
+        self.assertNotIn("crashes", asked[0])
+        # A message is read up to LONGEST characters, and a quote from beyond that is no quote.
+        long = "a" * judge.LONGEST + " it crashes"
+        self.assertEqual((len(judge.shown([long])[0]), judge.answer('{"answer": "bug fix", "quote": "it crashes"}', judge.shown([long]))), (judge.LONGEST, "not clear"))
+
+    def test_an_answer_counts_only_with_the_person_s_own_words_quoted(self):
+        for reply in ('{"answer": "bug fix", "quote": "it is all broken"}', '{"answer": "bug fix", "quote": ""}', "it is a bug fix", '{"answer": "broken"}',
+                      '{"answer": "bug fix", "quote": "fix it"'):
+            (one,) = judge.judge([self.result()], self.said, [self.lane("Judge O", "OpenAI", reply)[0]])
+            self.assertEqual((one.label, one.signals["said"]), ("kept", "not clear"), reply)
+        self.assertEqual(judge.answer('```json\n{"answer": "redo", "quote": "Fix  IT"}\n```', ["please fix it now"]), "redo")
+        self.assertEqual(judge.answer('{"answer": "not clear", "quote": ""}', ["anything"]), "not clear")
+
+    def test_it_never_makes_a_result_kept_and_reads_only_what_the_lines_leave_open(self):
+        for reply, said in (('{"answer": "small fix", "quote": "fix it"}', "small fix"), ('{"answer": "new wish", "quote": "fix it"}', "new wish")):
+            (one,) = judge.judge([self.result(label="not clear", merged="not merged yet")], self.said, [self.lane("Judge O", "OpenAI", reply)[0]])
+            self.assertEqual((one.label, one.signals["said"]), ("not clear", said))
+        lane, asked = self.lane("Judge O", "OpenAI", '{"answer": "small fix", "quote": "fix it"}')
+        for result in (self.result(label="not kept", merged="reworked"), self.result(task="t2")):  # the lines decided, or no next message
+            self.assertEqual(judge.judge([result], self.said, [lane]), [result])
+        self.assertEqual(asked, [])
+
+    def test_an_agent_s_work_goes_to_another_maker_where_there_is_one(self):
+        reply = '{"answer": "small fix", "quote": "fix it"}'
+        both = [self.lane("Judge A", "Anthropic", reply)[0], self.lane("Judge O", "OpenAI", reply)[0]]
+        for maker, lanes_there, judged in (("anthropic", both, "Judge O"), ("openai", both, "Judge A"), (None, both, "Judge A"),
+                                           ("anthropic", both[:1], "Judge A (same maker)")):
+            (one,) = judge.judge([self.result()], self.said, lanes_there, {"t1": maker} if maker else {})
+            self.assertEqual(one.signals["judge"], judged)
+
+    def test_a_lane_that_gives_no_answer_changes_nothing(self):
+        (one,) = judge.judge([self.result()], self.said, [self.lane("Judge O", "OpenAI", lanes.LaneError("out of time"))[0]])
+        self.assertEqual((one.label, one.signals["said"]), ("kept", "not known"))
+        many = [self.result(task=f"t{number}") for number in range(9)]
+        self.assertEqual([one.task for one in judge.judge(many, self.said, [self.lane("Judge O", "OpenAI", "x")[0]])], [f"t{number}" for number in range(9)])
+
+    def test_each_reader_gives_the_person_s_later_messages_whole(self):
+        long = ("the export breaks on empty files. " * 20).strip()  # longer than the page shows
+        later = [prompt(9 + number, message={"role": "user", "content": f"{number} {long}"}) for number in range(7)]
+        folder = TestClaudeCode.sessions(self, s1=(*TestClaudeCode.WORK, *later))
+        asked, after = claude_code.later("s1", 1, folder=folder)
+        self.assertEqual((asked, len(after), after[0]), ("please", claude_code.LATER, f"0 {long}"))
+        self.assertEqual(claude_code.said("s1", 1, folder)[2], " ".join(f"0 {long}".split())[:claude_code.SHOWN])
+        self.assertEqual(claude_code.later("s1", 1, until=3, folder=folder), ("please", [f"0 {long}", f"1 {long}"]))  # up to the next result
+        # Codex: the person's messages only, not what a review turn started with.
+        review = [codex_turn(10, trigger="guardian_review"), codex_words(10, "r1", "UserMessage", "review this"), codex_end(12)]
+        home = TestCodex.home(self, s1=[*TestCodex.WORK, *review, codex_turn(20), codex_words(20, "u2", "UserMessage", long)])
+        self.assertEqual(codex.later("s1", 1, folder=home / "sessions"), ("please fix it", [long]))
+        self.assertEqual(codex.later("s1", 1, until=1, folder=home / "sessions"), ("please fix it", []))
+
+    def test_each_reader_names_its_agent_s_maker(self):
+        first = next(event for event in claude_code.read(TestClaudeCode.sessions(self, s1=TestClaudeCode.WORK)) if event["kind"] == "turn_start")
+        self.assertEqual(first["provider"], "anthropic")
+        first = next(event for event in codex.read(TestCodex.home(self, s1=TestCodex.WORK) / "sessions") if event["kind"] == "turn_start")
+        self.assertEqual(first["provider"], "openai")
+
+    def test_the_report_judges_only_when_asked(self):
+        home = claude_code.HOME
+        self.addCleanup(setattr, claude_code, "HOME", home)
+        claude_code.HOME = Path(TestClaudeCode.sessions(self, s1=(*TestClaudeCode.WORK, prompt(9))))
+        mine, asked_mine = self.lane("Judge A", "Anthropic", '{"answer": "redo", "quote": "please"}')
+        lane, asked = self.lane("Judge O", "OpenAI", '{"answer": "redo", "quote": "please"}')
+        with mock.patch.object(lanes, "available", return_value=[mine, lane]):
+            printed, said = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(said):
+                cli.main(["report", "--days", "1"])
+            self.assertEqual(asked, [])
+            self.assertNotIn("read by the judge", printed.getvalue())
+            with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(said):
+                cli.main(["report", "--days", "1", "--judge"])
+        self.assertEqual((len(asked), asked_mine), (1, []))  # Claude Code's work goes to the other maker
+        self.assertRegex(printed.getvalue(), r"read by the judge\s+1\n  not kept by your next words\s+1\n")
+        self.assertIn("The judge reads your next words after up to 1 results, through Judge A and Judge O. Those words go to Anthropic and OpenAI.", said.getvalue())
+        with mock.patch.object(lanes, "available", return_value=[]), contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
+            cli.main(["report", "--days", "1", "--judge"])
+        self.assertIn("the judge needs Claude Code or Codex on this machine", said.getvalue())
 
 
 class TestReport(unittest.TestCase):
@@ -1631,7 +2027,8 @@ class TestOut(unittest.TestCase):
         self.assertEqual(summary["kinds_not_read"], {"aside": 1, "thinking": 4})
         self.assertEqual(made["results"]["rows"][1], {"key": "t1|" + at(1).isoformat(), "task": "t1", "turn": 2, "at": "2026-01-01T00:00:01Z", "label": "kept", "implied": False,
                                                       "commit": "4f2a9c1", "commit_found": True,
-                                                      "signals": {"check": "passed", "tests": "not weakened", "again": "left alone", "merged": "merged as it was", "follow_up": "none"}})
+                                                      "signals": {"check": "passed", "tests": "not weakened", "again": "left alone", "merged": "merged as it was", "follow_up": "none",
+                                                                  "said": None, "judge": None}})
         self.assertIsNone(made["results"]["rows"][0]["commit"])
         self.assertEqual(made["work"]["rows"][0], {"task": "t1", "stage": "review", "since": "2026-01-01T00:00:00Z", "state": "stuck"})
         self.assertEqual(made["calls"]["rows"], [{"type": "command", "name": "pytest", "runs": 3, "failed": 1, "found_nothing": 0, "seconds": 12.3}])
@@ -1809,7 +2206,7 @@ class TestPage(unittest.TestCase):
         result = json.loads(body)
         self.assertEqual((status, [item["key"] for item in result["items"]], [item["theirs"] for item in result["items"]]), (200, keys, ["kept"] * 3 + ["not clear"]))
         self.assertEqual({item["mine"] for item in result["items"]}, {"kept", "not kept"})
-        self.assertEqual(set(result["items"][0]["signals"]), {"check", "tests", "again", "merged"})
+        self.assertEqual(set(result["items"][0]["signals"]), {"check", "tests", "again", "merged", "said"})
         self.assertNotIn("/home/someone", body)
 
     def test_answers_are_kept_as_they_are_given_and_a_later_visit_goes_on(self):

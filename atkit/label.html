@@ -208,7 +208,7 @@
       const entry = each.appendChild(document.createElement("li"));
       line(entry, `${item.when}: ${item.files.join(", ")}${item.more ? ` and ${item.more} more` : ""}`, "names");
       line(entry, `You: ${item.theirs}. AtKit: ${item.mine}${differs ? ", which differs." : "."}`, differs ? "differs" : "");
-      line(entry, `AtKit's signs: check ${item.signals.check}, tests ${item.signals.tests}, ${item.signals.again}, ${item.signals.merged}.`, "soft small");
+      line(entry, `AtKit's signs: check ${item.signals.check}, tests ${item.signals.tests}, ${item.signals.again}, ${item.signals.merged}${item.signals.said ? `, your next words: ${item.signals.said}` : ""}.`, "soft small");
     }
     show("done");
   }

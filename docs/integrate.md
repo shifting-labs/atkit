@@ -76,6 +76,11 @@ Every event has `kind`, `task`, `turn` and `at`, its time in UTC. The kinds are 
 A file holds one task, and a task one file. AtKit reads one file at a time and keeps only the results, so memory
 holds one task however long the history is. `atkit.read` and `atkit.results` both give their items one at a time.
 
+Write the files into a folder of your service's own under `~/.atkit/events`, such as `~/.atkit/events/my-service`,
+and `atkit report` finds them with no folder named. Where your service runs an agent that keeps a log of its own,
+such as Claude Code or Codex, name that agent's session on each `turn_start` with `agent_session`: AtKit then reads
+the session from your events and not again from the agent's log.
+
 A `call_end` that wrote may list the `files` it wrote and the lines it `added` and `removed`, as fingerprints by
 file, and a `result` may name its `repo`. The paths stay in the events on the machine: no report prints them. It may
 also give in `sketches` the sketch of each line it added, by fingerprint. A sketch tells a line edited a little from a
@@ -112,10 +117,29 @@ The sketch of `alpha = compute(1)` is `13a852f14a859409`. Two lines whose sketch
 as one line edited a little, about 80% alike. A sketch is not enough to read a line.
 
 A command's `name` is its program alone. One with a space or a slash in it is refused, because names are saved and
-shown, and a command line must never be. Claude Code's reader says `unnamed` wherever the program is not plain.
+shown, and a command line must never be. The readers of agents' own logs say `unnamed` wherever the program is not
+plain.
 
 `task` is a text and `turn` a whole number. A harness may add to a file while AtKit reads it: a last line with no
 line feed yet that is not complete JSON is still being written, and is left out.
 
 Agents differ, so a harness may also write kinds of its own, and any text for a call's `type`. AtKit passes them
 through untouched and the report counts the kinds it did not read, so a misspelled kind shows up as a count.
+
+## Lanes
+
+A lane is how AtKit asks a model a question: a function that takes the question as text and returns the answer as
+text. AtKit calls no model unless a person switches on a part that needs one. Two lanes come built in, through the
+command lines of Claude Code and Codex and the sign-in already there, so no key is set up:
+
+```python
+from atkit import lanes
+
+for lane in lanes.available():
+    print(lane.name, lane.maker)
+```
+
+Each runs with no tools and none of the person's settings or rules, in an empty folder of its own, and saves no
+session, so its runs never show up in the logs AtKit reads. It is stopped, with all it started, after five minutes,
+and `lanes.LaneError` says when it gave no answer. A service can pass a lane of its own instead:
+`lanes.Lane(name, maker, ask)`, where `ask(question)` returns the answer.

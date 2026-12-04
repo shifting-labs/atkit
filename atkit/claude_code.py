@@ -10,6 +10,7 @@ and outcomes are taken: no prompt, no command line and no file content goes into
 import glob
 import heapq
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -18,7 +19,8 @@ import time
 from atkit.events import checked
 from atkit.kept import fingerprint, sketch
 
-HOME = Path.home() / ".claude" / "projects"
+# Claude Code keeps its logs in its own folder, which CLAUDE_CONFIG_DIR can move.
+HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
 WRITERS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
 READERS = frozenset({"Read", "Grep", "Glob", "LS", "ToolSearch", "WebFetch", "WebSearch", "TodoWrite"})
 # ponytail: a build or a test is found by the words of its command line. Add a tool's words here when it is missed.
@@ -56,6 +58,7 @@ WORKED_OUT = re.compile(r"`|\$[(\[]|\$\{(?!\w+\})")
 # A word that the shell can turn into an option, or into more than one word.
 UNCLEAR = re.compile(r"\$|-.*\$|.*\{.*(?:,|\.\.)", re.DOTALL)
 SHOWN = 300  # how much of a message is shown back to the person who labels a result
+LATER = 5  # how many of a person's messages after a result the judge reads
 # The notice the harness sends when a command it ran in the background is over. The call's id and the status come first
 # and are the harness's own; the summary after them quotes words the agent wrote, so the exit code is read at its end.
 NOTICE = re.compile(r"<task-notification>.*?<tool-use-id>([^<]+)</tool-use-id>.*?<status>([^<]+)</status>(.*?)</task-notification>", re.DOTALL)
@@ -242,32 +245,73 @@ def by_person(entry):
     return not entry.get("isCompactSummary") and entry.get("promptSource") != "system" and entry.get("turnOrigin") in (None, "human")
 
 
-def said(task, turn, folder=None):
-    """What was said around a turn, each cut short, as (asked, answered, next, began): the last message a person sent
-    at or before the turn, the agent's closing words in it, the person's first message after it, and, where no person
-    had asked, the words the task began with, as when another session starts one. They are read from the session's
-    own log only to be shown back to that person when they label a result by hand, and are kept nowhere. Each is None
-    where the log holds none, and all are when the session is not found."""
-    asked = answered = after = began = None
+def spoken(task, folder=None):
+    """What was said in a session, in order, as (turn, who, words): "person" for a message a person sent that starts a
+    turn, "start" for what else starts one, and "agent" for the agent's own words. It is read only to show a person their
+    own words, or for the judge when the person switches it on, and kept nowhere."""
     turns = 0
     for entry in once(sorted(Path(folder or HOME).rglob(glob.escape(task) + ".jsonl"))):
         start, old = opening(entry), copied(entry, task)
         if start is None:
-            if turns == turn and entry.get("type") == "assistant" and not old:
-                answered = words(entry) or answered  # the last of them closes the turn
+            if entry.get("type") == "assistant" and not old and words(entry):
+                yield turns, "agent", words(entry)
             continue
         # The lines copied from an earlier session start no turn of this one. They still say what was asked before it.
         turns += not old
         own = ASIDE.sub(" ", start).strip()  # the person's own words, without what the harness put around them
-        if turns <= turn:
-            began = began or own or None
-        if not own or not by_person(entry):
-            continue  # a reminder alone, or the harness going on by itself
-        if turns > turn:
-            after = own
+        # A reminder alone, or the harness going on by itself, is no person's message.
+        yield turns, "person" if own and by_person(entry) else "start", own
+
+
+def heard(spoken, turn):
+    """What was said around a turn, each cut short, as (asked, answered, next, began): the last message a person sent
+    at or before the turn, the agent's closing words in it, the person's first message after it, and, where no person
+    had asked, the words the task began with, as when another session starts one. Each is None where none was said."""
+    asked = answered = after = began = None
+    for number, who, said in spoken:
+        if who == "agent":
+            if number == turn:
+                answered = said  # the last of them closes the turn
+            continue
+        if number <= turn:
+            began = began or said or None
+        if who != "person":
+            continue
+        if number > turn:
+            after = said
             break
-        asked = own
+        asked = said
     return tuple(" ".join(one.split())[:SHOWN] if one is not None else None for one in (asked, answered, after, None if asked else began))
+
+
+def followed(spoken, turn, until=None, most=LATER):
+    """What a person asked for at or before a turn, and the messages they sent after it, the first `most` of them, all
+    whole: what the judge reads. With `until`, the turn of the agent's next result, only the messages up to it: those
+    after it are about later work."""
+    asked, after = None, []
+    for number, who, said in spoken:
+        if who != "person":
+            continue
+        if number <= turn:
+            asked = said
+            continue
+        if until is not None and number > until:
+            break
+        after.append(said)
+        if len(after) == most:
+            break
+    return asked, after
+
+
+def said(task, turn, folder=None):
+    """What was said around a turn, as `heard` gives it, from the session's own log: to show a person their own words
+    when they label a result by hand. All are None when the session is not found."""
+    return heard(spoken(task, folder), turn)
+
+
+def later(task, turn, until=None, folder=None):
+    """What the person asked for, and their messages after a turn, whole, as `followed` gives them: for the judge."""
+    return followed(spoken(task, folder), turn, until)
 
 
 def session(task, paths):
@@ -328,7 +372,7 @@ def session(task, paths):
                     yield from result()
                     wrote, commit, ended = False, None, None
                 turn += 1
-                yield event("turn_start", at, started_by="person" if person else "automation")
+                yield event("turn_start", at, provider="anthropic", started_by="person" if person else "automation")
                 for call, failed in () if person else outcomes(opening(entry)):
                     if call in running:
                         running.discard(call)
