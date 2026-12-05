@@ -109,16 +109,42 @@ for result in atkit.results(events, repo="."):
 
 ## An agent's own logs
 
-With no folder, `atkit report` reads the agents' own logs of the last 14 days, so the first report needs no setup:
-Claude Code's, in `~/.claude/projects` or the folder `CLAUDE_CONFIG_DIR` names, Codex's, in `~/.codex/sessions` or
-under `CODEX_HOME`, and the events services write in `~/.atkit/events`. Nobody picks a folder. `atkit sources` lists
-what was found, and `--days` sets how far back it reads.
+With no folder, `atkit report` reads the agents' own logs of the last 14 days, so the first report needs no setup.
+Nobody picks a folder:
+
+- **Known places:** Claude Code's logs in `~/.claude/projects` or the folder `CLAUDE_CONFIG_DIR` names, and Codex's in
+  `~/.codex` or the folder `CODEX_HOME` names.
+- **Found by their shape:** an application that runs Claude Code or Codex with a folder of its own keeps their usual
+  logs there. AtKit looks where applications keep their data and in the hidden folders of your home folder, a few
+  folders down, and knows an agent's folder by what its files look like. No application has to know AtKit.
+- **AtKit's inbox:** `events` in AtKit's own folder, where any tool may put AtKit's events, in a folder of its own.
+
+A session found in two folders, such as a backup, is read once. `atkit sources` lists every source, how it was found
+and its sessions, and `--days` sets how far back it reads.
 
 ```sh
 atkit report
 atkit report --days 3
 atkit sources
 ```
+
+A folder AtKit does not find by itself, such as one on another disk, can be added. A source can be switched off and
+back on: off, a folder switches off every source in it, such as all the agents' folders of one application. A source
+switched off stays in the list and is not read.
+
+```sh
+atkit sources add /Volumes/old/claude
+atkit sources off "~/Library/Application Support/Some App"
+atkit sources on "~/Library/Application Support/Some App"
+```
+
+AtKit keeps what is its own in one folder, `~/.atkit`, or the folder `ATKIT_HOME` names: these choices in
+`sources.json`, your labels in `labels.json`, the inbox in `events`, and reports saved with `atkit report --out` and no
+folder named in `reports`.
+
+A message counts as yours unless the agent's own log says otherwise. An application that sends the agent requests of
+its own, such as to open a pull request, may log them as if you typed them; AtKit reads only what the agent's log
+says, the same for every application.
 
 Neither agent logs a claim that the work is ready. So the work you asked for counts as one result, where the agent
 last stopped by itself before you wrote again or the session ended. The report counts such results apart as implied.

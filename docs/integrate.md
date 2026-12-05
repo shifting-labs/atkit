@@ -76,10 +76,12 @@ Every event has `kind`, `task`, `turn` and `at`, its time in UTC. The kinds are 
 A file holds one task, and a task one file. AtKit reads one file at a time and keeps only the results, so memory
 holds one task however long the history is. `atkit.read` and `atkit.results` both give their items one at a time.
 
-Write the files into a folder of your service's own under `~/.atkit/events`, such as `~/.atkit/events/my-service`,
-and `atkit report` finds them with no folder named. Where your service runs an agent that keeps a log of its own,
-such as Claude Code or Codex, name that agent's session on each `turn_start` with `agent_session`: AtKit then reads
-the session from your events and not again from the agent's log.
+A service that runs Claude Code or Codex in a folder of its own needs to write nothing: AtKit finds the agent's
+folder by what its files look like. A service that writes events may keep them among its own data, where AtKit finds
+them the same way, by the format line that starts each file, or put them in AtKit's inbox, in a folder of its own under
+`~/.atkit/events`. Either way `atkit report` finds them with no folder named. Where your service runs an agent that
+keeps a log of its own, name that agent's session on each `turn_start` with `agent_session`: AtKit then reads the
+session from your events and not again from the agent's log.
 
 A `call_end` that wrote may list the `files` it wrote and the lines it `added` and `removed`, as fingerprints by
 file, and a `result` may name its `repo`. The paths stay in the events on the machine: no report prints them. It may
