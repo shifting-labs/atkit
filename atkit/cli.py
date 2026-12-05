@@ -78,10 +78,12 @@ def shown(folder):
     return str(folder).replace(str(Path.home()), "~", 1)
 
 
-def listed(rows, days):
-    """The sources found, as text: each with its sessions, those AtKit cannot read, and its folder."""
+def listed(rows, days, gone=()):
+    """The sources found, as text: each with how it was found, its sessions, those AtKit cannot read, and its folder;
+    then the folders added that are gone."""
+    missing = [f"Added, and no longer there or holding nothing AtKit reads: {shown(folder)}" for folder in gone]
     if not rows:
-        return f"AtKit found no agent logs: no Claude Code or Codex sessions, and no events in {shown(sources.inbox())}."
+        return "\n".join([f"AtKit found no agent logs: no Claude Code or Codex sessions, and no events in {shown(sources.inbox())}.", *missing])
     table = [("Source", "How", "Sessions", "Cannot read", "Folder")]
     table += [(name, how, str(count), str(unread), shown(folder)) for name, folder, count, unread, how in rows]
     widths = [max(len(row[column]) for row in table) for column in range(5)]
@@ -89,6 +91,7 @@ def listed(rows, days):
     lines += ["  ".join([row[0].ljust(widths[0]), row[1].ljust(widths[1]), row[2].rjust(widths[2]), row[3].rjust(widths[3]), row[4]]) for row in table]
     if any(unread for _, _, _, unread, _ in rows):
         lines += ["", "Sessions AtKit cannot read are in a version it does not know yet: a newer AtKit may read them."]
+    lines += missing
     return "\n".join(lines)
 
 
@@ -122,15 +125,30 @@ def main(argv=None):
     paging = commands.add_parser("ui", parents=[shared], help="Open AtKit's page on this machine, to check its labels against your own")
     paging.add_argument("--labels", type=Path, help="Where the sample and your answers are kept (default: labels.json in AtKit's folder, ~/.atkit or ATKIT_HOME)")
     paging.add_argument("--port", type=int, default=0, help="The port on this machine to serve the page on (default: a free one)")
-    listing = commands.add_parser("sources", help="List the logs AtKit finds by itself")
+    listing = commands.add_parser("sources", help="List the logs AtKit finds by itself, or add a folder, or switch one off or on")
+    listing.add_argument("change", nargs="?", choices=("add", "off", "on"), help="Add a folder for AtKit to read, or switch a source off or back on")
+    listing.add_argument("folder", nargs="?", type=Path, help="The folder to add, or to switch off or on: off, a folder switches off every source in it")
     listing.add_argument("--days", type=int, default=DAYS, help=f"Count the sessions changed in the last so many days (default: {DAYS})")
     args = parser.parse_args(argv)
     if args.command == "report" and args.out is False:
         args.out = sources.home() / "reports"
     if args.command == "sources":
-        print(listed(sources.found(args.days), args.days))
+        if bool(args.change) != bool(args.folder):
+            parser.error("name a change and a folder: atkit sources add|off|on FOLDER")
+        try:
+            if args.change == "add":
+                sources.add(args.folder)
+            elif args.change:
+                sources.switch(args.folder, args.change == "on")
+            print(listed(sources.found(args.days), args.days, sources.gone()))
+        except (ValueError, OSError) as wrong:
+            parser.error(str(wrong))
         return 0
-    if not args.events and not sources.found(args.days):
+    try:
+        anything = args.events or sources.found(args.days)
+    except (ValueError, OSError) as wrong:
+        parser.error(str(wrong))
+    if not anything:
         parser.error(f"found no agent logs: no Claude Code or Codex sessions, and no events in {shown(sources.inbox())}. Name a folder of events: atkit {args.command} FOLDER")
     others, called, moving, makers = Counter(), tally.Tally(), stages.Stages(), {}
 

@@ -1699,6 +1699,50 @@ class TestSources(unittest.TestCase):
         self.assertEqual([one.how for one in sources.sources()], ["known", "known", "found", "found"])
         self.assertEqual(list(sources.read()), [*claude_code.read(self.root / "claude"), *codex.read(self.root / "codex")])
 
+    def test_a_folder_can_be_added_and_a_source_switched_off(self):
+        elsewhere, apps = self.root / "disk" / "old-claude", self.root / "apps"
+        self.search((apps, sources.DEEP, False))
+        self.claude(elsewhere / "projects", "c8")
+        self.claude(self.root / "claude", "c1")
+        self.claude(apps / "Desk" / "one" / "projects", "c2")
+        self.claude(apps / "Desk" / "two" / "projects", "c3")
+
+        def command(*words):
+            printed = io.StringIO()
+            with contextlib.redirect_stdout(printed):
+                self.assertEqual(cli.main(["sources", *words]), 0)
+            return printed.getvalue()
+
+        self.assertIn("added", command("add", str(elsewhere)))
+        self.assertEqual({event["task"] for event in sources.read()}, {"c1", "c2", "c3", "c8"})
+        # Off, a folder switches off every source in it: they stay listed, and are not read.
+        command("off", str(apps / "Desk"))
+        self.assertEqual({event["task"] for event in sources.read()}, {"c1", "c8"})
+        self.assertEqual(sorted(how for *_, how in sources.found()), ["added", "found, off", "found, off", "known"])
+        self.assertEqual(sources.said("c2", 1), (None, None, None, None))
+        # On again, they are read again. A known place is switched off by its folder too.
+        command("on", str(apps / "Desk"))
+        command("off", str(self.root / "claude"))
+        self.assertEqual({event["task"] for event in sources.read()}, {"c2", "c3", "c8"})
+        # An added folder that has gone is said, and not read.
+        shutil.rmtree(elsewhere)
+        self.assertIn(f"Added, and no longer there or holding nothing AtKit reads: {cli.shown((elsewhere / 'projects').resolve())}", command())
+        self.assertEqual({event["task"] for event in sources.read()}, {"c2", "c3"})
+        # A folder that holds nothing AtKit reads is refused, as is a change with no folder, and a sources file AtKit
+        # did not write stops every command that reads it.
+        for words in (["add", str(apps / "Desk")], ["off"]):
+            said = io.StringIO()
+            with contextlib.redirect_stderr(said), self.assertRaises(SystemExit):
+                cli.main(["sources", *words])
+            self.assertIn("atkit: error:", said.getvalue())
+        (self.root / "atkit" / "sources.json").write_text("[]")
+        for words in (["sources"], ["report"]):
+            said = io.StringIO()
+            with contextlib.redirect_stderr(said), self.assertRaises(SystemExit):
+                cli.main(words)
+            self.assertIn("is not AtKit's sources file", said.getvalue())
+            self.assertNotIn("Traceback", said.getvalue())
+
     def test_words_come_from_the_log_that_holds_the_session(self):
         self.codex(s1=[*TestCodex.WORK, codex_turn(20), codex_words(20, "u2", "UserMessage", "now the docs")])
         self.assertEqual(sources.said("s1", 1), ("please fix it", "done, the tests pass", "now the docs", None))

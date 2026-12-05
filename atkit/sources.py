@@ -13,7 +13,7 @@ from pathlib import Path
 import time
 from typing import NamedTuple
 
-from atkit import claude_code, codex, events
+from atkit import claude_code, codex, events, out
 
 # How many folders down AtKit looks. Applications keep their data a few folders down, agents' folders and the profiles
 # of their accounts among it. The hidden folders of the home folder also hold package caches, large and deep, where no
@@ -25,11 +25,12 @@ READERS = {"Claude Code": claude_code, "Codex": codex}
 
 class Source(NamedTuple):
     """A place AtKit reads: what reads it ("Claude Code", "Codex" or "events"), the folder that reader reads, how AtKit
-    came to it ("known", "inbox" or "found"), and its name."""
+    came to it ("known", "inbox", "added" or "found"), its name, and whether the person switched it off."""
     kind: str
     folder: Path
     how: str
     name: str
+    off: bool = False
 
 
 def home():
@@ -47,6 +48,58 @@ def apps():
     """The folders in AtKit's inbox, by name."""
     folder = inbox()
     return {one.name: one for one in sorted(folder.iterdir()) if one.is_dir()} if folder.is_dir() else {}
+
+
+def settings():
+    """What the person set in sources.json, in AtKit's folder: the folders they added and those they switched off, as
+    {"added": [folders], "off": [folders]}."""
+    path = home() / "sources.json"
+    if not path.exists():
+        return {"added": [], "off": []}
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        raise ValueError(f"{path} is not AtKit's sources file") from None
+    if not (isinstance(saved, dict) and all(isinstance(saved.get(key), list) and all(isinstance(one, str) for one in saved[key]) for key in ("added", "off"))):
+        raise ValueError(f"{path} is not AtKit's sources file")
+    return {"added": saved["added"], "off": saved["off"]}
+
+
+def named(folder):
+    """What reads a folder the person names, as (kind, the folder its reader reads), or None where it holds nothing
+    AtKit reads. A Claude Code folder or its projects folder, a Codex folder or its sessions folder, or a folder of
+    AtKit's events."""
+    folder = Path(folder).expanduser().resolve()
+    if folder.name == "projects" and claude_shaped(folder):
+        return "Claude Code", folder
+    if folder.name == "sessions" and codex_shaped(folder):
+        return "Codex", folder.parent
+    try:
+        with os.scandir(folder) as listing:
+            return recognised(folder, list(listing))
+    except OSError:
+        return None
+
+
+def add(folder):
+    """Add a folder for AtKit to read, by what it holds, and switch it on. ValueError for one AtKit cannot read."""
+    shaped = named(folder)
+    if shaped is None:
+        raise ValueError(f"{folder} holds no Claude Code or Codex sessions and no AtKit events")
+    found, saved = shaped[1], settings()
+    saved["added"] = [one for one in saved["added"] if Path(one) != found] + [str(found)]
+    saved["off"] = [one for one in saved["off"] if Path(one) != found]
+    out.replace(home() / "sources.json", saved)
+
+
+def switch(folder, on):
+    """Switch a source off, or back on. Off, a folder switches off every source in it, such as all the agents'
+    folders of one application."""
+    shaped = named(folder)
+    found = shaped[1] if shaped else Path(folder).expanduser().resolve()
+    saved = settings()
+    saved["off"] = [one for one in saved["off"] if Path(one) != found] + ([] if on else [str(found)])
+    out.replace(home() / "sources.json", saved)
 
 
 def places():
@@ -129,23 +182,32 @@ def search(root, depth, hidden):
 def sources():
     """Every place AtKit reads: the known places, AtKit's inbox, then the folders found by their shape. A folder is
     listed once, however it was come to."""
-    listed, seen = [], set()
+    listed, seen, saved = [], set(), settings()
+    off = [Path(one) for one in saved["off"]]
 
-    def add(kind, folder, how, name):
-        if Path(folder).resolve() not in seen:
-            seen.add(Path(folder).resolve())
-            listed.append(Source(kind, Path(folder), how, name))
+    def put(kind, folder, how, name):
+        place = Path(folder).resolve()
+        if place not in seen:
+            seen.add(place)
+            listed.append(Source(kind, Path(folder), how, name, any(place == one or one in place.parents for one in off)))
 
     if claude_code.HOME.is_dir():
-        add("Claude Code", claude_code.HOME, "known", "Claude Code")
+        put("Claude Code", claude_code.HOME, "known", "Claude Code")
     if any((codex.home() / one).is_dir() for one in ("sessions", "archived_sessions")):
-        add("Codex", codex.home(), "known", "Codex")
+        put("Codex", codex.home(), "known", "Codex")
     for name, folder in apps().items():
-        add("events", folder, "inbox", name)
+        put("events", folder, "inbox", name)
+    for shaped in filter(None, map(named, saved["added"])):
+        put(*shaped, "added", "added")
     for root, depth, hidden in places():
         for kind, folder in search(root, depth, hidden):
-            add(kind, folder, "found", "AtKit events" if kind == "events" else kind)
+            put(kind, folder, "found", "AtKit events" if kind == "events" else kind)
     return listed
+
+
+def gone():
+    """The folders the person added that AtKit can no longer read."""
+    return [Path(one) for one in settings()["added"] if named(one) is None]
 
 
 def claude_sessions(folder, days=None):
@@ -159,7 +221,7 @@ def claude_sessions(folder, days=None):
 
 def found(days=None):
     """What there is to read, as (name, folder, sessions, sessions AtKit cannot read, how it was found). A source with
-    nothing is left out."""
+    nothing is left out, unless the person switched it off or added it."""
     rows = []
     for one in sources():
         if one.kind == "Claude Code":
@@ -168,15 +230,15 @@ def found(days=None):
             count, unread = len(codex.sessions(one.folder, days=days)), codex.unknown(one.folder, days=days)
         else:
             count, unread = sum(1 for _ in one.folder.rglob("*.jsonl")), 0
-        if count:
-            rows.append((one.name, one.folder, count, unread, one.how))
+        if count or one.off or one.how == "added":
+            rows.append((one.name, one.folder, count, unread, one.how + (", off" if one.off else "")))
     return rows
 
 
 def read(days=None):
     """The events of every source, one task at a time: those of tools' events first, then the agents' own logs, less
     the sessions the events already hold. A session in two agents' folders, such as a backup, is read once."""
-    listed, held = sources(), set()
+    listed, held = [one for one in sources() if not one.off], set()
     for one in listed:
         if one.kind == "events":
             for event in events.read(one.folder):
@@ -193,7 +255,7 @@ def said(task, turn):
     """What was said around a turn, from the agent's folder that holds its session."""
     words = (None, None, None, None)
     for one in sources():
-        if one.kind in READERS:
+        if one.kind in READERS and not one.off:
             words = READERS[one.kind].said(task, turn, one.folder)
             if any(words):
                 break
@@ -204,7 +266,7 @@ def later(task, turn, until=None):
     """What the person asked for and wrote after a turn, up to the turn `until`, whole, from the agent's folder that
     holds its session."""
     for one in sources():
-        if one.kind in READERS:
+        if one.kind in READERS and not one.off:
             asked, after = READERS[one.kind].later(task, turn, until, one.folder)
             if asked or after:
                 return asked, after
