@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import shlex
 import shutil
 import signal
 import subprocess
@@ -23,7 +24,7 @@ import urllib.error
 import urllib.request
 
 import atkit
-from atkit import claude_code, cli, codex, events, judge, kept, lanes, out, page, sources, stages, writer
+from atkit import claude_code, cli, codex, events, judge, kept, lanes, out, page, recipes, sources, stages, tasks, writer
 
 # No test reads this machine's own Codex logs or AtKit's own folder: a test that wants some makes its own.
 os.environ["CODEX_HOME"] = str(Path(__file__).with_name("no codex here"))
@@ -2436,6 +2437,173 @@ class TestPage(unittest.TestCase):
         with mock.patch.dict(os.environ, {"ATKIT_HOME": str(Path(folder.name) / "atkit")}), contextlib.redirect_stderr(io.StringIO()):
             cli.main(["ui", str(EXAMPLES)])
         self.assertEqual(served[2][0].path, Path(folder.name) / "atkit" / "labels.json")
+
+
+# A made-up repository's own test runner: it runs the test_ functions of the files it is given and writes a JUnit report.
+RUNNER = """import importlib.util, pathlib, sys
+cases = []
+for path in sys.argv[1:]:
+    spec = importlib.util.spec_from_file_location(pathlib.Path(path).stem, path)
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        sys.exit(2)
+    for name in sorted(one for one in dir(module) if one.startswith("test_")):
+        try:
+            getattr(module, name)()
+            cases.append((pathlib.Path(path).stem, name, ""))
+        except NotImplementedError:
+            cases.append((pathlib.Path(path).stem, name, "<skipped/>"))
+        except Exception:
+            cases.append((pathlib.Path(path).stem, name, "<failure/>"))
+pathlib.Path("reports").mkdir(exist_ok=True)
+pathlib.Path("reports/TEST-run.xml").write_text("<testsuite>" + "".join(f'<testcase classname="{c}" name="{n}">{f}</testcase>' for c, n, f in cases) + "</testsuite>")
+sys.exit(1 if any(f == "<failure/>" for _, _, f in cases) else 0)
+"""
+
+GH = """#!{python}
+import os, sys
+open(os.environ["ATKIT_TEST_RECORD"], "a").write(" ".join(sys.argv[1:]) + "\\n")
+print(open(os.environ["ATKIT_TEST_PULLS"]).read(), end="")
+"""
+
+
+class TestTasks(unittest.TestCase):
+    RECIPE = {"prepare": "echo {modules} > prepared.txt", "test": f"{shlex.quote(sys.executable)} run_tests.py {{tests}}", "reports": "reports/TEST-*.xml",
+              "build_file": "run_tests.py", "name": "path", "sep": " ", "env": {"ATKIT_TEST_COPY": "{workspace}"}}
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        (self.root / "gitconfig").write_text("")  # git's own defaults, such as the name of a new repository's first branch
+        environ = mock.patch.dict(os.environ, {"ATKIT_TEST_RECORD": str(self.root / "gh.txt"), "ATKIT_TEST_PULLS": str(self.root / "pulls.jsonl"),
+                                               "GIT_CONFIG_GLOBAL": str(self.root / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1"})
+        environ.start()
+        self.addCleanup(environ.stop)
+        self.git("init", "--quiet", "--initial-branch=main")
+        self.base = self.commit({"run_tests.py": RUNNER, "app.py": "def add(a, b):\n    return a - b\n",
+                                 "tests/test_app.py": "from app import add\n\ndef test_zero():\n    assert add(0, 0) == 0\n",
+                                 "tests/test_old.py": "from app import add\n\ndef test_old():\n    assert add(1, 1) == 0\n"})
+        self.docs = self.commit({"README.md": "An app\n"})
+        # Pull request 7 fixes add, rebased onto main as its two commits; pull request 8 adds sub, squashed into one.
+        self.commit({"app.py": "def add(a, b):\n    return a + b\n"})
+        self.fixed = self.commit({"tests/test_app.py": "from app import add\n\ndef test_zero():\n    assert add(0, 0) == 0\n\ndef test_add():\n    assert add(1, 2) == 3\n"},
+                                 remove=["tests/test_old.py"])
+        self.sub = self.commit({"app.py": "def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n",
+                                "tests/test_sub.py": "from app import sub\n\ndef test_sub():\n    assert sub(3, 1) == 2\n"})
+        # Pull request 13 adds tests that do not fail before its change: one passes, the other is skipped. They prove nothing.
+        self.weak = self.commit({"app.py": "def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n\ndef mul(a, b):\n    return a * b\n",
+                                 "tests/test_one.py": "import app\n\ndef test_one():\n    assert app.add(1, 0) == 1\n\n"
+                                                      "def test_mul():\n    if not hasattr(app, 'mul'):\n        raise NotImplementedError\n    assert app.mul(2, 3) == 6\n"})
+        pulls = [self.pull(7, 1, self.fixed, 2, ["app.py", "tests/test_app.py", "tests/test_old.py"]), self.pull(8, 2, self.sub, 3, ["app.py", "tests/test_sub.py"]),
+                 self.pull(13, 3, self.weak, 1, ["app.py", "tests/test_one.py"]), self.pull(9, 4, self.weak, 1, ["tests/test_one.py"]),
+                 self.pull(10, 5, self.weak, 1, ["app.py", "tests/test_one.py"], issues=False), self.pull(11, 6, self.docs, 1, ["README.md"]),
+                 self.pull(12, 7, "f" * 40, 1, ["app.py", "tests/test_app.py"]), self.pull(14, 8, self.weak, 1, ["app.py", "tests/test_one.py"], total=150)]
+        (self.root / "pulls.jsonl").write_text("".join(json.dumps(one) + "\n" for one in pulls))
+        self.gh = self.root / "gh"
+        self.gh.write_text(GH.format(python=sys.executable))
+        self.gh.chmod(0o755)
+
+    def git(self, *arguments, folder=None):
+        return subprocess.run(["git", "-C", str(folder or self.repo), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                               *arguments], capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(self, files, remove=()):
+        for name, text in files.items():
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text(text)
+        for name in remove:
+            (self.repo / name).unlink()
+        self.git("add", "--all")
+        self.git("commit", "--quiet", "--message", "work")
+        return self.git("rev-parse", "HEAD")
+
+    @staticmethod
+    def pull(number, day, merge, commits, files, issues=True, total=None):
+        return {"number": number, "title": f"Pull {number}", "mergedAt": f"2026-09-{day:02d}T00:00:00Z", "mergeCommit": {"oid": merge}, "commits": {"totalCount": commits},
+                "files": {"totalCount": total or len(files), "nodes": [{"path": path} for path in files]},
+                "closingIssuesReferences": {"nodes": [{"number": number + 100, "title": f"Issue {number}", "body": "It is broken"}] if issues else []}}
+
+    def test_a_file_is_a_test_by_its_folder_or_its_name(self):
+        for path in ("core/src/test/java/io/x/TestA.java", "tests/conftest.py", "pkg/test_a.py", "pkg/a_test.go", "web/a.test.ts", "web/__tests__/a.js"):
+            self.assertTrue(tasks.is_test(path), path)
+        for path in ("core/src/main/java/io/x/TestingA.java", "app/latest.py", "docs/testing.md"):
+            self.assertFalse(tasks.is_test(path), path)
+
+    def test_tasks_are_the_merged_pull_requests_that_name_an_issue_and_change_code_and_tests(self):
+        found, left = tasks.made("owner/name", self.repo, "2026-09-01", gh=str(self.gh))
+        self.assertEqual([(one["id"], one["start"], one["merge"]) for one in found], [("13", self.sub, self.weak), ("8", self.fixed, self.sub), ("7", self.docs, self.fixed)])
+        self.assertEqual(found[2]["issues"], [{"number": 107, "title": "Issue 7", "body": "It is broken"}])
+        self.assertEqual((found[2]["files"], found[2]["tests"]), (["app.py", "tests/test_app.py", "tests/test_old.py"], ["tests/test_app.py", "tests/test_old.py"]))
+        self.assertEqual(left, {"names no issue": 1, "changes no test": 1, "changes only tests": 1, "changes more files than GitHub lists": 1,
+                                "merged after the clone was last fetched": 1})
+        self.assertIn("q=repo:owner/name is:pr is:merged merged:>=2026-09-01", (self.root / "gh.txt").read_text())
+        with self.assertRaisesRegex(ValueError, "not installed"):
+            tasks.made("owner/name", self.repo, "2026-09-01", gh=str(self.root / "no gh"))
+
+    def test_a_workspace_holds_nothing_after_its_starting_point_and_no_remote(self):
+        copy = tasks.workspace(self.repo, self.docs, self.root / "work" / "7")
+        self.assertEqual(self.git("log", "--all", "--format=%H", folder=copy).split(), [self.docs, self.base])
+        self.assertEqual((self.git("remote", folder=copy), self.git("branch", "--show-current", folder=copy)), ("", "main"))
+        self.assertFalse((copy / ".git" / "FETCH_HEAD").exists())  # which would name the repository it came from
+        (copy / ".atkit").mkdir()
+        (copy / ".atkit" / "cache").write_text("built")
+        self.assertEqual(self.git("status", "--porcelain", folder=copy), "")
+        twin = tasks.cloned(copy, self.root / "work" / "twin")
+        self.assertEqual(((twin / "app.py").read_text(), (twin / ".atkit" / "cache").read_text()), ((copy / "app.py").read_text(), "built"))
+
+    def test_a_task_is_kept_only_where_its_tests_fail_before_its_fix_and_pass_after(self):
+        found = {one["id"]: one for one in tasks.made("owner/name", self.repo, "2026-09-01", gh=str(self.gh))[0]}
+        checked = {}
+        for name, task in found.items():
+            log = self.root / f"{name}.log"
+            prepared = tasks.ready(task, self.repo, self.RECIPE, self.root / "work" / name / "start", log)
+            self.assertEqual((prepared / "prepared.txt").read_text(), ".\n")
+            checked[name] = tasks.check(task, self.repo, self.RECIPE, prepared, self.root / "work" / name / "check", log)
+            self.assertFalse((self.root / "work" / name / "check").exists())
+            self.assertEqual(self.git("log", "--all", "--format=%H", folder=prepared).split()[0], task["start"])  # the check left it as it was
+        self.assertEqual(checked, {"7": {"proves": ["test_app.test_add"], "holds": ["test_app.test_zero"]},
+                                   "8": {"left_out": "its tests do not build at the starting point"},
+                                   "13": {"left_out": "none of its tests fails at the starting point and passes at the merge"}})
+        failing = {**self.RECIPE, "prepare": "exit 1"}
+        self.assertIsNone(tasks.ready(found["7"], self.repo, failing, self.root / "work" / "failing", self.root / "failing.log"))
+
+    def test_a_recipe_runs_named_tests_and_reads_their_reports(self):
+        self.assertEqual(recipes.checked(dict(self.RECIPE)), self.RECIPE)
+        for broken, words in (({**self.RECIPE, "test": None}, "no test"), ({**self.RECIPE, "name": "file"}, '"class" or by "path"'), ([], "named commands")):
+            with self.assertRaisesRegex(ValueError, words):
+                recipes.checked(broken)
+        self.assertEqual(recipes.environment(self.RECIPE, Path("/w"))["ATKIT_TEST_COPY"], "/w")
+        self.assertEqual(recipes.test(self.RECIPE, self.repo, ["tests/test_app.py", "README.md", "tests/gone.py"], self.root / "log"),
+                         {"test_app.test_add": "passed", "test_app.test_zero": "passed"})
+        self.assertIn("run_tests.py tests/test_app.py\n", (self.root / "log").read_text())
+        # A file that does not build leaves no report, and the one the last run left does not stand in for it.
+        (self.repo / "tests" / "test_broken.py").write_text("import nothing_here\n")
+        self.assertIsNone(recipes.test(self.RECIPE, self.repo, ["tests/test_broken.py"], self.root / "log"))
+        started = time.monotonic()
+        self.assertIsNone(recipes.shell("sleep 30", self.repo, os.environ, self.root / "log", limit=1))
+        self.assertLess(time.monotonic() - started, 10)
+        # What a command leaves running is stopped when it ends.
+        self.assertEqual(recipes.shell("sleep 30 & echo $! > child.txt", self.repo, os.environ, self.root / "log"), 0)
+        child = int((self.repo / "child.txt").read_text())
+        for _ in range(50):
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("the command's child is still running")
+        reports = self.root / "reports"
+        reports.mkdir()
+        (reports / "TEST-a.xml").write_text('<testsuite><testcase classname="A" name="x"><skipped/></testcase><testcase classname="A" name="y[1]"><error/></testcase>'
+                                            '<testcase classname="A" name="y[1]"/></testsuite>')
+        (reports / "TEST-b.xml").write_text("<testsuite><testcase")
+        self.assertEqual(recipes.outcomes(self.root, "reports/TEST-*.xml"), {"A.x": "skipped", "A.y[1]": "failed"})
 
 
 if __name__ == "__main__":
