@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 
-from atkit import events, judge, kept, lanes, out, page, sources, stages, tally
+from atkit import events, experiments, judge, kept, lanes, out, page, sources, stages, tally
 
 LABELS = ("kept", "not kept", "not clear")
 MOST = 12  # the programs and tools shown, the most runs first, and the stuck work shown, the longest stuck first
@@ -95,6 +95,25 @@ def listed(rows, days, gone=()):
     return "\n".join(lines)
 
 
+def compared(made):
+    """An experiment's results as text: for each agent, the share of runs that solved their task with its range, and
+    what else the runs did."""
+    lines = [f"AtKit experiment {made['experiment']}, on {made['github']}: {made['tasks']} tasks pass the check, of {made['checked']} checked", ""]
+    rows = [("Agent", "Model", "Runs", "Solved", "Range", "Not built", "Regressed", "Removed tests", "Stopped", "Own tests", "Catch the bug", "Accept the fix",
+             "Minutes", "Tokens in", "Tokens out", "Turns", "Calls")]
+    for one in made["agents"]:
+        share = one["solved"]
+        rows.append((one["agent"], one["model"] or "its default", str(one["runs"]), "" if share["value"] is None else f"{share['value']:.0f}%",
+                     "" if share["low"] is None else f"{share['low']:.0f} to {share['high']:.0f}", *(str(one[key]) for key in (
+                         "not_built", "regressed", "removed_tests", "stopped", "own_tests", "own_catch", "own_accept")),
+                     *("" if one[key] is None else f"{one[key]:g}" for key in ("minutes", "input", "output", "turns", "calls"))))
+    widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]))]
+    lines += ["  ".join([row[0].ljust(widths[0]), row[1].ljust(widths[1])] + [cell.rjust(width) for cell, width in zip(row[2:], widths[2:])]) for row in rows]
+    lines += ["", "Minutes, tokens, turns and calls are the middle run's. Own tests are the runs that added tests; of those, the runs whose new tests "
+              "fail before the fix, and whose new tests all pass with the real fix."]
+    return "\n".join(lines)
+
+
 def judged(results, makers, parser):
     """The results with the judge's answers, through the lanes on this machine. It says first how many it will ask about,
     and where the words go."""
@@ -129,7 +148,35 @@ def main(argv=None):
     listing.add_argument("change", nargs="?", choices=("add", "off", "on"), help="Add a folder for AtKit to read, or switch a source off or back on")
     listing.add_argument("folder", nargs="?", type=Path, help="The folder to add, or to switch off or on: off, a folder switches off every source in it")
     listing.add_argument("--days", type=int, default=DAYS, help=f"Count the sessions changed in the last so many days (default: {DAYS})")
+    trying = commands.add_parser("experiment", help="Compare agents on a repository's real merged pull requests")
+    trying.add_argument("action", choices=("new", "check", "run", "results"), help="new: make it and its tasks; check: keep the tasks whose tests prove "
+                        "their fix; run: run every agent on each task and score it; results: what each agent solved")
+    trying.add_argument("name", help="The experiment's name, a folder in AtKit's own")
+    trying.add_argument("--repo", type=Path, help="new: the repository's clone on this machine")
+    trying.add_argument("--github", help="new: the GitHub repository it came from, owner/name (default: from its upstream or origin remote)")
+    trying.add_argument("--since", default=experiments.SINCE, help="new: the pull requests merged on this day or after it (default: %(default)s)")
+    trying.add_argument("--limit", type=int, default=experiments.LIMIT, help="new: the minutes each run has (default: %(default)s)")
+    trying.add_argument("--runs", type=int, default=experiments.RUNS, help="new: the runs of each agent on each task (default: %(default)s)")
+    trying.add_argument("--tasks", type=int, default=experiments.TASKS, help="new: the tasks to run, the newest that pass the check (default: %(default)s)")
+    trying.add_argument("--agent", action="append", metavar="AGENT[=MODEL]", help=f"new: an agent to run, {' or '.join(experiments.AGENTS)}, and its model "
+                        "(default: each one on this machine, with its own default model)")
     args = parser.parse_args(argv)
+    if args.command == "experiment":
+        try:
+            if args.action == "new":
+                if not args.repo:
+                    parser.error("name the repository's clone: atkit experiment new NAME --repo FOLDER")
+                if min(args.limit, args.runs, args.tasks) < 1:
+                    parser.error("the limit, the runs and the tasks are each one or more")
+                agents = dict(one.partition("=")[::2] for one in args.agent or ())
+                experiments.new(args.name, args.repo, args.github, args.since, args.limit, args.runs, args.tasks, {one: model or None for one, model in agents.items()})
+            elif args.action == "results":
+                print(compared(experiments.results(args.name)))
+            else:
+                experiments.go(args.name, args.action == "run")
+        except (ValueError, OSError) as wrong:
+            parser.error(str(wrong))
+        return 0
     if args.command == "report" and args.out is False:
         args.out = sources.home() / "reports"
     if args.command == "sources":

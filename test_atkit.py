@@ -24,7 +24,7 @@ import urllib.error
 import urllib.request
 
 import atkit
-from atkit import claude_code, cli, codex, events, judge, kept, lanes, out, page, recipes, runs, scoring, sources, stages, tasks, writer
+from atkit import claude_code, cli, codex, events, experiments, judge, kept, lanes, out, page, recipes, runs, scoring, sources, stages, tasks, writer
 
 # No test reads this machine's own Codex logs or AtKit's own folder: a test that wants some makes its own.
 os.environ["CODEX_HOME"] = str(Path(__file__).with_name("no codex here"))
@@ -2464,7 +2464,7 @@ sys.exit(1 if any(f == "<failure/>" for _, _, f in cases) else 0)
 
 GH = """#!{python}
 import os, sys
-open(os.environ["ATKIT_TEST_RECORD"], "a").write(" ".join(sys.argv[1:]) + "\\n")
+open(os.environ["ATKIT_TEST_GH_RECORD"], "a").write(" ".join(sys.argv[1:]) + "\\n")
 print(open(os.environ["ATKIT_TEST_PULLS"]).read(), end="")
 """
 
@@ -2482,7 +2482,7 @@ class Made:
         self.repo = self.root / "repo"
         self.repo.mkdir()
         (self.root / "gitconfig").write_text("")  # git's own defaults, such as the name of a new repository's first branch
-        environ = mock.patch.dict(os.environ, {"ATKIT_TEST_RECORD": str(self.root / "gh.txt"), "ATKIT_TEST_PULLS": str(self.root / "pulls.jsonl"),
+        environ = mock.patch.dict(os.environ, {"ATKIT_TEST_GH_RECORD": str(self.root / "gh.txt"), "ATKIT_TEST_PULLS": str(self.root / "pulls.jsonl"),
                                                "GIT_CONFIG_GLOBAL": str(self.root / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1"})
         environ.start()
         self.addCleanup(environ.stop)
@@ -2669,11 +2669,14 @@ if sys.argv[1:2] == ["sandbox"]:
     sys.exit(0)
 brief = sys.stdin.read()
 open(os.environ["ATKIT_TEST_RECORD"], "a").write(json.dumps({{"argv": sys.argv, "cwd": os.getcwd(), "brief": brief, "copy": os.environ.get("ATKIT_TEST_COPY"),
-                                                             "session": os.environ.get("CLAUDECODE"), "memory": os.environ.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY")}}) + "\\n")
-if os.environ.get("ATKIT_TEST_PROBE"):
+                                                             "session": os.environ.get("CLAUDECODE"), "memory": os.environ.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY"),
+                                                             "beside": sorted(os.listdir(os.path.dirname(os.path.dirname(os.getcwd()))))}}) + "\\n")
+if os.environ.get("ATKIT_TEST_PROBE") and "atkit-probe.txt" in brief:
     open("atkit-probe.txt", "w").write(os.environ["ATKIT_TEST_PROBE"])
     sys.exit(0)
 print(os.environ.get("ATKIT_TEST_SAY", ""))
+if os.environ.get("ATKIT_TEST_MODE") == "nothing":
+    sys.exit(0)
 if os.environ.get("ATKIT_TEST_MODE") == "hang":
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     open(os.environ["ATKIT_TEST_CHILD"], "w").write(str(child.pid))
@@ -2896,6 +2899,145 @@ class TestScoring(Made, unittest.TestCase):
         self.assertEqual((made["solved"], made["own"]), (True, {"files": 1, "new": 1, "fail_at_start": 0, "pass_at_merge": 1}))
         after, at_start, at_merge = seen.read_text().split("--\n")[:3]
         self.assertEqual(("test_sub.py" in after, "test_sub.py" in at_start, "test_sub.py" in at_merge), (True, False, True))
+
+
+class TestExperiments(Made, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        (self.root / "bin").mkdir()
+        for name in ("codex", "claude"):
+            (self.root / "bin" / name).write_text(AGENT.format(python=sys.executable))
+            (self.root / "bin" / name).chmod(0o755)
+        environ = mock.patch.dict(os.environ, {"ATKIT_HOME": str(self.root / "atkit"), "PATH": str(self.root / "bin") + os.pathsep + os.environ["PATH"],
+                                               "ATKIT_TEST_RECORD": str(self.root / "agent.jsonl"), "ATKIT_TEST_PROBE": "blocked"})
+        environ.start()
+        self.addCleanup(environ.stop)
+        busy = mock.patch.object(experiments, "BUSY", 10 ** 6)  # the machine counts as free
+        busy.start()
+        self.addCleanup(busy.stop)
+        self.told = []
+
+    def made(self, **settings):
+        experiments.new("demo", self.repo, "owner/name", "2026-09-01", gh=str(self.gh), agents={"Codex": None, "Claude Code": "model-a"}, tell=self.told.append)
+        path = self.root / "atkit" / "experiments" / "demo" / "experiment.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "recipe": self.RECIPE, **settings}))  # the person filled in the recipe
+        return path.parent
+
+    def test_an_experiment_is_made_with_its_settings_its_recipe_and_its_tasks(self):
+        place = self.made()
+        settings = json.loads((place / "experiment.json").read_text())
+        self.assertEqual({key: settings[key] for key in ("repository", "github", "since", "limit", "runs", "tasks", "agents")},
+                         {"repository": str(self.repo.resolve()), "github": "owner/name", "since": "2026-09-01", "limit": 45, "runs": 1, "tasks": 10,
+                          "agents": [{"agent": "Codex", "model": None}, {"agent": "Claude Code", "model": "model-a"}]})
+        found = json.loads((place / "tasks.json").read_text())
+        self.assertEqual([one["id"] for one in found["tasks"]], ["13", "8", "7"])
+        self.assertEqual(found["left_out"]["names no issue"], 1)
+        self.assertIn("AtKit cannot tell how this repository is built", self.told[-1])  # its own runner, which AtKit does not know
+        with self.assertRaisesRegex(ValueError, "is there already"):
+            experiments.new("demo", self.repo, "owner/name", gh=str(self.gh))
+        for name, words in (("../out", "letters, digits"), ("", "letters, digits")):
+            with self.assertRaisesRegex(ValueError, words):
+                experiments.new(name, self.repo, "owner/name", gh=str(self.gh))
+        with self.assertRaisesRegex(ValueError, "not Other"):
+            experiments.new("other", self.repo, "owner/name", gh=str(self.gh), agents={"Other": None})
+        with self.assertRaisesRegex(ValueError, "--github owner/name"):
+            experiments.new("other", self.repo, gh=str(self.gh))
+        # By default every agent on the machine runs, with its own default model.
+        experiments.new("both", self.repo, "owner/name", gh=str(self.gh), tell=self.told.append)
+        both = json.loads((place.parent / "both" / "experiment.json").read_text())
+        self.assertEqual(both["agents"], [{"agent": "Claude Code", "model": None}, {"agent": "Codex", "model": None}])
+
+    def test_the_github_repository_is_read_from_the_clones_remotes_without_its_address(self):
+        self.assertIsNone(experiments.github(self.repo))
+        self.git("remote", "add", "origin", "https://token-here@github.com/fork/name.git")
+        self.assertEqual(experiments.github(self.repo), "fork/name")
+        self.git("remote", "add", "upstream", "git@github.com:owner/name.git")
+        self.assertEqual(experiments.github(self.repo), "owner/name")
+        experiments.new("demo", self.repo, gh=str(self.gh), tell=self.told.append)
+        self.assertNotIn("token-here", (self.root / "atkit" / "experiments" / "demo" / "experiment.json").read_text())
+
+    def test_checking_keeps_the_tasks_whose_tests_prove_their_fix_and_their_baseline(self):
+        place = self.made(tasks=2)
+        experiments.go("demo", False, tell=self.told.append)
+        found = {one["id"]: one for one in json.loads((place / "tasks.json").read_text())["tasks"]}
+        self.assertEqual({name: task["check"] for name, task in found.items()},
+                         {"13": {"left_out": "none of its tests fails at the starting point and passes at the merge"},
+                          "8": {"left_out": "its tests do not build at the starting point"},
+                          "7": {"proves": ["test_app.test_add"], "holds": ["test_app.test_zero"]}})
+        self.assertEqual((found["7"]["existing"], found["7"]["baseline"]["test_other.test_other"]), (["tests/test_app.py", "tests/test_old.py", "tests/test_other.py"], "passed"))
+        self.assertEqual(self.told[-1], "1 of the 2 tasks wanted pass the check.")
+        self.assertEqual(list((self.root / "atkit" / "work" / "demo").iterdir()), [])  # every workspace is gone
+        self.assertFalse((self.root / "agent.jsonl").exists())  # no agent ran
+        # Once as many tasks pass as are wanted, no other is checked.
+        path = place / "tasks.json"
+        found = json.loads(path.read_text())
+        path.write_text(json.dumps({**found, "tasks": [{key: value for key, value in task.items() if key not in ("check", "existing", "baseline")}
+                                                       for task in sorted(found["tasks"], key=lambda task: task["id"] != "7")]}))
+        settings = json.loads((place / "experiment.json").read_text())
+        (place / "experiment.json").write_text(json.dumps({**settings, "tasks": 1}))
+        experiments.go("demo", False, tell=self.told.append)
+        self.assertEqual(["check" in task for task in json.loads(path.read_text())["tasks"]], [True, False, False])
+
+    def test_running_scores_every_agent_on_each_task_and_goes_on_after_a_stop(self):
+        place = self.made(tasks=1)
+        experiments.go("demo", True, tell=self.told.append)
+        saved = sorted(path.name for path in (place / "runs" / "7").iterdir())
+        self.assertEqual(saved, ["claude-code-1.diff", "claude-code-1.json", "claude-code-1.jsonl", "codex-1.diff", "codex-1.json", "codex-1.jsonl"])
+        record = json.loads((place / "runs" / "7" / "claude-code-1.json").read_text())
+        self.assertEqual({key: record[key] for key in ("task", "agent", "model", "run", "limit", "stopped", "source_named")},
+                         {"task": "7", "agent": "Claude Code", "model": "model-a", "run": 1, "limit": 45, "stopped": False, "source_named": False})
+        self.assertEqual(record["score"], {"built": True, "solved": True, "passed": 2, "of": 2, "regressions": [], "removed": 0,
+                                           "own": {"files": 1, "new": 1, "fail_at_start": 1, "pass_at_merge": 1}})
+        called = [json.loads(line) for line in (self.root / "agent.jsonl").read_text().splitlines()]
+        self.assertEqual(len(called), 4)  # each agent's network check, then each agent's run
+        self.assertEqual(Path(called[2]["cwd"]).name, "name")  # the copy is named as the repository is
+        self.assertEqual([one["memory"] for one in called[2:]], [None, "1"])  # each agent's own settings
+        self.assertEqual(called[3]["beside"], ["claude-code-1", "start"])  # the first run's copy was gone before the second
+        self.assertEqual(list((self.root / "atkit" / "work" / "demo").iterdir()), [])
+        # A stopped experiment goes on with the run that is not saved, and runs nothing else again.
+        (place / "runs" / "7" / "codex-1.json").unlink()
+        with mock.patch.dict(os.environ, {"ATKIT_TEST_MODE": "nothing"}):  # this time it changes nothing
+            experiments.go("demo", True, tell=self.told.append)
+        again = [json.loads(line) for line in (self.root / "agent.jsonl").read_text().splitlines()][4:]
+        self.assertEqual([Path(one["argv"][0]).name for one in again], ["codex", "claude", "codex"])  # two checks, one run
+        made = experiments.results("demo")
+        self.assertEqual((made["tasks"], made["checked"]), (1, 3))
+        codex_row = next(one for one in made["agents"] if one["agent"] == "Codex")
+        self.assertEqual({key: codex_row[key] for key in ("runs", "tasks", "solved", "not_built", "regressed", "stopped", "own_tests", "own_catch", "own_accept", "input", "calls")},
+                         {"runs": 1, "tasks": 1, "solved": {"value": 0.0, "low": None, "high": None, "out_of": 1}, "not_built": 0, "regressed": 0, "stopped": 0,
+                          "own_tests": 0, "own_catch": 0, "own_accept": 0, "input": 0, "calls": 0})
+        claude_row = next(one for one in made["agents"] if one["agent"] == "Claude Code")
+        self.assertEqual((claude_row["solved"]["value"], claude_row["own_tests"], claude_row["own_catch"], claude_row["own_accept"]), (100.0, 1, 1, 1))
+        self.assertEqual(json.loads((place / "results.json").read_text()), made)
+        text = cli.compared(made)
+        self.assertIn("Claude Code  model-a", text)
+        self.assertIn("100%", text)
+
+    def test_no_run_starts_where_an_agents_commands_reach_the_network_or_another_experiment_runs(self):
+        self.made(tasks=1)
+        with mock.patch.dict(os.environ, {"ATKIT_TEST_PROBE": "reached"}):
+            with self.assertRaisesRegex(ValueError, "Codex's commands reached the network, so no run started"):
+                experiments.go("demo", True, tell=self.told.append)
+        with mock.patch.dict(os.environ, {"ATKIT_TEST_PROBE": ""}):
+            with self.assertRaisesRegex(ValueError, "could not be checked"):
+                experiments.go("demo", True, tell=self.told.append)
+        with experiments.alone():
+            with self.assertRaisesRegex(ValueError, "another experiment is running"):
+                experiments.go("demo", False, tell=self.told.append)
+        with self.assertRaisesRegex(ValueError, "there is no experiment named nothing"):
+            experiments.go("nothing", False)
+
+    def test_the_command_makes_an_experiment_and_says_what_is_wrong(self):
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(cli.main(["experiment", "new", "cli", "--repo", str(self.repo), "--github", "owner/name", "--limit", "90", "--agent", "Codex=model-c"]), 0)
+        settings = json.loads((self.root / "atkit" / "experiments" / "cli" / "experiment.json").read_text())
+        self.assertEqual((settings["limit"], settings["agents"]), (90, [{"agent": "Codex", "model": "model-c"}]))
+        self.assertIn("Made the experiment cli", said.getvalue())
+        for argv, words in ((["experiment", "new", "x"], "--repo FOLDER"), (["experiment", "check", "cli"], "fill in its test and reports"),
+                            (["experiment", "new", "y", "--repo", str(self.repo), "--runs", "0"], "one or more")):
+            with contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
+                cli.main(argv)
+            self.assertIn(words, said.getvalue())
 
 
 if __name__ == "__main__":

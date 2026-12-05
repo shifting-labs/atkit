@@ -118,7 +118,7 @@ def codex_usage(lines):
     return used
 
 
-def codex_probe(folder):
+def codex_probe(folder, model=None):
     """Whether a command in Codex's sandbox, as a run has it, is cut off from the network: "blocked", "reached", or
     None where the check could not run."""
     program = shutil.which("codex")

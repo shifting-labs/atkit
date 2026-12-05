@@ -1,0 +1,239 @@
+"""Experiments: agents compared on a repository's own merged pull requests. An experiment is a folder in AtKit's own
+folder, experiments/<name>, that holds its settings in experiment.json, its tasks in tasks.json, and its runs in runs/:
+nothing of it goes anywhere else. Its workspaces are made in AtKit's work folder, one task at a time, and removed once
+that task is done, since a large repository's copy takes gigabytes. Each result is saved as soon as it is made, so an
+experiment that was stopped goes on from where it was."""
+
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import statistics
+import sys
+import time
+
+from atkit import kept, out, recipes, runs, scoring, sources, tasks
+
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+SINCE, LIMIT, RUNS, TASKS = "2026-09-01", 45, 1, 10  # merged since, minutes for a run, runs of each agent on a task, tasks
+# For each agent: its command line, how its tokens are read, what its environment adds, and its network check.
+AGENTS = {"Claude Code": (runs.claude_code, runs.claude_usage, runs.CLAUDE_ENV, runs.claude_probe), "Codex": (runs.codex, runs.codex_usage, {}, runs.codex_probe)}
+BUSY = 0.5  # the share of the machine's processors in use above which a run waits
+
+
+def say(words):
+    print(words, file=sys.stderr, flush=True)
+
+
+def folder(name):
+    """An experiment's folder."""
+    if not NAME.fullmatch(name or ""):
+        raise ValueError("an experiment's name is letters, digits, dots, dashes and underscores")
+    return sources.home() / "experiments" / name
+
+
+def load(name):
+    """An experiment's settings and its tasks."""
+    place = folder(name)
+    if not (place / "experiment.json").is_file():
+        raise ValueError(f"there is no experiment named {name}: make it with atkit experiment new {name}")
+    settings = json.loads((place / "experiment.json").read_text(encoding="utf-8"))
+    recipes.checked(settings["recipe"])
+    return settings, json.loads((place / "tasks.json").read_text(encoding="utf-8"))
+
+
+def github(repo):
+    """The GitHub repository a clone came from, as owner/name, from its upstream remote or else its origin. None where
+    neither is on GitHub. Only the name is kept, never the address, which may hold a token."""
+    for remote in ("upstream", "origin"):
+        failed, address = kept.git(repo, "remote", "get-url", remote)
+        found = None if failed else re.search(r"github\.com[:/]+([\w.-]+)/([\w.-]+?)(?:\.git)?/?$", address.strip())
+        if found:
+            return f"{found[1]}/{found[2]}"
+    return None
+
+
+def new(name, repo, github_name=None, since=SINCE, limit=LIMIT, count=RUNS, wanted=TASKS, agents=None, gh="gh", tell=say):
+    """Make an experiment: its settings, the recipe AtKit proposes for the repository, and its tasks, read from GitHub
+    once. `repo` is the repository's clone on this machine. Returns the settings."""
+    place = folder(name)
+    if place.exists():
+        raise ValueError(f"an experiment named {name} is there already")
+    root = kept.toplevel(str(Path(repo).expanduser().resolve()))
+    if not root:
+        raise ValueError(f"{repo} is not a git repository")
+    github_name = github_name or github(root)
+    if not github_name:
+        raise ValueError("name the GitHub repository the clone came from: --github owner/name")
+    unknown = [one for one in agents or () if one not in AGENTS]
+    if unknown:
+        raise ValueError(f"AtKit runs {' and '.join(AGENTS)}, not {', '.join(unknown)}")
+    picked = [{"agent": one, "model": model} for one, model in (agents or {}).items()] or [
+        {"agent": one, "model": None} for one, (argv, *_) in AGENTS.items() if argv()]
+    if not picked:
+        raise ValueError(f"an experiment needs {' or '.join(AGENTS)} on this machine")
+    kind, recipe = recipes.propose(root)
+    found, left = tasks.made(github_name, root, since, gh)
+    settings = {"repository": root, "github": github_name, "since": since, "limit": limit, "runs": count, "tasks": wanted, "agents": picked, "recipe": recipe}
+    out.replace(place / "experiment.json", settings)
+    out.replace(place / "tasks.json", {"tasks": found, "left_out": left})
+    tell(f"Made the experiment {name}: {len(found)} tasks from {github_name}, of the pull requests merged since {since}.")
+    if left:
+        tell("Left out: " + ", ".join(f"{count} {why}" for why, count in sorted(left.items(), key=lambda pair: -pair[1])) + ".")
+    tell(f"The recipe is for {kind}: see it, and change it where it is wrong, in {place / 'experiment.json'}." if kind else
+         f"AtKit cannot tell how this repository is built: fill in the recipe in {place / 'experiment.json'}.")
+    return settings
+
+
+def slug(agent):
+    return agent.lower().replace(" ", "-")
+
+
+def done(place, task, settings):
+    """Whether every run of a task is scored."""
+    return all((place / "runs" / task["id"] / f"{slug(one['agent'])}-{run}.json").is_file() for one in settings["agents"] for run in range(1, settings["runs"] + 1))
+
+
+@contextmanager
+def alone():
+    """Hold AtKit's experiment lock, so that one experiment runs at a time on a machine."""
+    import fcntl  # ponytail: not on Windows, where experiments are untested
+    path = sources.home() / "experiments" / ".running"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as held:
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("another experiment is running on this machine") from None
+        yield
+
+
+def free(tell, wait=60):
+    """Wait until the machine is free: until less than half of its processors are busy, over the last minute."""
+    told = False
+    while hasattr(os, "getloadavg") and os.getloadavg()[0] > BUSY * (os.cpu_count() or 1):
+        if not told:
+            tell("Waiting for the machine to be free before the next run.")
+            told = True
+        time.sleep(wait)
+
+
+def checked_network(agent, model, place, tell):
+    """Prove that an agent's commands cannot reach the network, as a run has them, or raise ValueError."""
+    probe = place / "probe"
+    shutil.rmtree(probe, ignore_errors=True)
+    probe.mkdir(parents=True)
+    tell(f"Checking that {agent}'s commands cannot reach the network." + (" This asks its model once." if agent == "Claude Code" else ""))
+    found = AGENTS[agent][3](probe, model)
+    shutil.rmtree(probe, ignore_errors=True)
+    if found != "blocked":
+        raise ValueError(f"{agent}'s commands {'reached the network' if found == 'reached' else 'could not be checked'}, so no run started")
+
+
+def go(name, agents_too, tell=say):
+    """Check an experiment's tasks, newest first, until as many pass as it wants; with `agents_too`, run every agent on
+    each of them and score the runs too. A task's workspace is built once for all of it and removed after."""
+    settings, found = load(name)
+    place, work = folder(name), sources.home() / "work" / name
+    repo, recipe = settings["repository"], settings["recipe"]
+    with alone():
+        if agents_too:
+            for one in settings["agents"]:
+                checked_network(one["agent"], one["model"], work, tell)
+        passed = 0
+        for task in found["tasks"]:
+            if passed >= settings["tasks"]:
+                break
+            if task.get("check", {}).get("left_out"):
+                continue
+            if "baseline" in task and (not agents_too or done(place, task, settings)):
+                passed += 1
+                continue
+            here, log = work / task["id"], place / "logs" / f"{task['id']}.log"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            shutil.rmtree(here, ignore_errors=True)
+            tell(f"Task {task['id']}: building it at its starting point.")
+            try:
+                prepared = tasks.ready(task, repo, recipe, here / "start", log)
+                if not prepared:
+                    task["check"] = {"left_out": "it does not build at its starting point"}
+                elif "check" not in task:
+                    tell(f"Task {task['id']}: checking that its tests fail before its fix and pass after.")
+                    task["check"] = tasks.check(task, repo, recipe, prepared, here / "check", log)
+                if task["check"].get("left_out"):
+                    tell(f"Task {task['id']} is left out: {task['check']['left_out']}.")
+                    continue
+                if "baseline" not in task:
+                    tell(f"Task {task['id']}: running the existing tests at its starting point.")
+                    task["existing"] = scoring.existing(prepared, recipe, task["files"])
+                    task["baseline"] = scoring.baseline(recipe, prepared, here / "baseline", task["existing"], log)
+                passed += 1
+                if agents_too:
+                    for one in settings["agents"]:
+                        for run in range(1, settings["runs"] + 1):
+                            attempt(name, settings, task, prepared, one, run, here, log, tell)
+            finally:
+                out.replace(place / "tasks.json", found)
+                shutil.rmtree(here, ignore_errors=True)
+        tell(f"{passed} of the {settings['tasks']} tasks wanted pass the check." if passed < settings["tasks"] else f"All {passed} tasks pass the check.")
+
+
+def attempt(name, settings, task, prepared, one, run, here, log, tell):
+    """One agent's run on a task, scored and saved, unless it is saved already."""
+    place = folder(name)
+    saved = place / "runs" / task["id"] / f"{slug(one['agent'])}-{run}.json"
+    if saved.is_file():
+        return
+    argv_of, usage, env, _ = AGENTS[one["agent"]]
+    argv = argv_of(one["model"])
+    if not argv:
+        raise ValueError(f"{one['agent']} is not installed on this machine")
+    free(tell)
+    tell(f"Task {task['id']}: {one['agent']}, run {run}, for up to {settings['limit']} minutes.")
+    copy = here / f"{slug(one['agent'])}-{run}" / settings["github"].split("/")[1]
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        measured = runs.run(argv, usage, task, prepared, copy, saved.with_suffix(""), settings["recipe"], settings["limit"] * 60, env, settings["repository"])
+        scored = scoring.score(task, settings["recipe"], copy, settings["repository"], task["existing"], task["baseline"], log)
+    finally:
+        shutil.rmtree(copy.parent, ignore_errors=True)
+    out.replace(saved, {"task": task["id"], "agent": one["agent"], "model": one["model"], "run": run, "limit": settings["limit"], **measured, "score": scored})
+    tell(f"Task {task['id']}: {one['agent']} {'solved it' if scored['solved'] else 'did not solve it'}.")
+
+
+def middle(numbers):
+    known = [number for number in numbers if number is not None]
+    return statistics.median(known) if known else None
+
+
+def results(name):
+    """Each agent's results: its runs, the share it solved with its range, drawn by task, and beside it the runs whose
+    change did not build, that broke an existing test, or that the time limit stopped, what its own tests did, and the
+    middle of its minutes, tokens, turns and tool calls."""
+    settings, found = load(name)
+    place, rows = folder(name), []
+    for one in settings["agents"]:
+        records = [json.loads(path.read_text(encoding="utf-8")) for path in sorted((place / "runs").glob(f"*/{slug(one['agent'])}-*.json"))]
+        by_task = {}
+        for record in records:
+            pair = by_task.setdefault(record["task"], [0, 0])
+            pair[0] += record["score"]["solved"]
+            pair[1] += 1
+        scores = [record["score"] for record in records]
+        rows.append({"agent": one["agent"], "model": one["model"], "runs": len(records), "tasks": len(by_task),
+                     "solved": out.ranged(kept.ranged(list(by_task.values())), len(records)),
+                     "not_built": sum(not score["built"] for score in scores), "regressed": sum(bool(score["regressions"]) for score in scores),
+                     "removed_tests": sum(score.get("removed", 0) > 0 for score in scores), "stopped": sum(record["stopped"] for record in records),
+                     "own_tests": sum(bool(score["own"] and score["own"]["new"]) for score in scores),
+                     "own_catch": sum(bool(score["own"] and score["own"]["new"] and score["own"]["fail_at_start"]) for score in scores),
+                     "own_accept": sum(bool(score["own"] and score["own"]["new"] and score["own"]["pass_at_merge"] == score["own"]["new"]) for score in scores),
+                     **{key: middle(record[field] for record in records) for key, field in (("minutes", "seconds"), ("input", "input"), ("output", "output"),
+                                                                                              ("turns", "turns"), ("calls", "calls"))}})
+        if rows[-1]["minutes"] is not None:
+            rows[-1]["minutes"] = round(rows[-1]["minutes"] / 60, 1)
+    checked = [task for task in found["tasks"] if "check" in task]
+    made = {"experiment": name, "github": settings["github"], "tasks": sum(not task["check"].get("left_out") for task in checked), "checked": len(checked), "agents": rows}
+    out.replace(place / "results.json", made)
+    return made
