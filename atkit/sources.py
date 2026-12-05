@@ -1,19 +1,30 @@
 """Where AtKit finds logs by itself, so that nobody picks a folder. Each reader knows where its agent keeps its logs,
-and an application that writes AtKit's events puts them in a folder of its own under ~/.atkit/events. Where an
-application's events name the agent session behind them, with `agent_session` on a `turn_start`, the agent's own log
-of that session is not read again."""
+and a tool that writes AtKit's events may put them in AtKit's inbox, in a folder of its own. Where a tool's events
+name the agent session behind them, with `agent_session` on a `turn_start`, the agent's own log of that session is not
+read again."""
 
+import os
 from pathlib import Path
 import time
 
 from atkit import claude_code, codex, events
 
-EVENTS = Path.home() / ".atkit" / "events"  # where applications write AtKit's events, a folder each
+
+def home():
+    """AtKit's own folder: where ATKIT_HOME says, else ~/.atkit. It holds the person's labels, AtKit's inbox and the
+    reports saved there. A part of it is made only when something is first written there."""
+    return Path(os.environ.get("ATKIT_HOME") or Path.home() / ".atkit")
+
+
+def inbox():
+    """Where any tool may put AtKit's events, in a folder of its own. No tool has to."""
+    return home() / "events"
 
 
 def apps():
-    """The folders of the applications that write AtKit's events, by name."""
-    return {folder.name: folder for folder in sorted(EVENTS.iterdir()) if folder.is_dir()} if EVENTS.is_dir() else {}
+    """The folders in AtKit's inbox, by name."""
+    folder = inbox()
+    return {one.name: one for one in sorted(folder.iterdir()) if one.is_dir()} if folder.is_dir() else {}
 
 
 def claude_sessions(days=None):

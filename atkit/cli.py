@@ -73,13 +73,17 @@ def report(results, others=None, called=None, standing=(), now=None):
     return "\n".join(lines)
 
 
+def shown(folder):
+    """A folder as a person reads it, with their home folder as ~."""
+    return str(folder).replace(str(Path.home()), "~", 1)
+
+
 def listed(rows, days):
     """The sources found, as text: each with its sessions, those AtKit cannot read, and its folder."""
     if not rows:
-        return "AtKit found no agent logs: no Claude Code or Codex sessions, and no application's events in ~/.atkit/events."
-    home = str(Path.home())
+        return f"AtKit found no agent logs: no Claude Code or Codex sessions, and no events in {shown(sources.inbox())}."
     table = [("Source", "Sessions", "Cannot read", "Folder")]
-    table += [(name, str(count), str(unread), str(folder).replace(home, "~", 1)) for name, folder, count, unread in rows]
+    table += [(name, str(count), str(unread), shown(folder)) for name, folder, count, unread in rows]
     widths = [max(len(row[column]) for row in table) for column in range(4)]
     lines = [f"Logs AtKit finds by itself, sessions changed in the last {'day' if days == 1 else f'{days} days'}", ""]
     lines += ["  ".join([row[0].ljust(widths[0]), row[1].rjust(widths[1]), row[2].rjust(widths[2]), row[3]]) for row in table]
@@ -113,18 +117,21 @@ def main(argv=None):
                         "Those words go to the maker of the lane that reads them")
     reporting = commands.add_parser("report", parents=[shared], help="Label every result the agent called ready, and count the labels")
     reporting.add_argument("--stuck", type=float, default=stages.STUCK.days, help="The days in one stage after which work counts as stuck (default: %(default)s)")
-    reporting.add_argument("--out", type=Path, help="A folder to save the report in too, as JSON files for another program to read")
+    reporting.add_argument("--out", type=Path, nargs="?", const=False,
+                           help="Save the report too, as JSON files for another program to read: in this folder, or with no folder named in reports in AtKit's folder")
     paging = commands.add_parser("ui", parents=[shared], help="Open AtKit's page on this machine, to check its labels against your own")
-    paging.add_argument("--labels", type=Path, default=page.FILE, help="Where the sample and your answers are kept (default: %(default)s)")
+    paging.add_argument("--labels", type=Path, help="Where the sample and your answers are kept (default: labels.json in AtKit's folder, ~/.atkit or ATKIT_HOME)")
     paging.add_argument("--port", type=int, default=0, help="The port on this machine to serve the page on (default: a free one)")
     listing = commands.add_parser("sources", help="List the logs AtKit finds by itself")
     listing.add_argument("--days", type=int, default=DAYS, help=f"Count the sessions changed in the last so many days (default: {DAYS})")
     args = parser.parse_args(argv)
+    if args.command == "report" and args.out is False:
+        args.out = sources.home() / "reports"
     if args.command == "sources":
         print(listed(sources.found(args.days), args.days))
         return 0
     if not args.events and not sources.found(args.days):
-        parser.error(f"found no agent logs: no Claude Code or Codex sessions, and no application's events in ~/.atkit/events. Name a folder of events: atkit {args.command} FOLDER")
+        parser.error(f"found no agent logs: no Claude Code or Codex sessions, and no events in {shown(sources.inbox())}. Name a folder of events: atkit {args.command} FOLDER")
     others, called, moving, makers = Counter(), tally.Tally(), stages.Stages(), {}
 
     def counted(stream):
@@ -153,7 +160,7 @@ def main(argv=None):
             results = judged(results, makers, parser)
         if args.command == "ui":
             # What was said around a result is in the agent's log alone; a folder of events holds none of it.
-            page.serve(page.Check(results, args.labels, None if args.events else sources.said), args.port)
+            page.serve(page.Check(results, args.labels or sources.home() / "labels.json", None if args.events else sources.said), args.port)
         else:
             # A task whose harness names its stages is one piece of work. For any other, each result is one, and its
             # stage is worked out from the repository.
@@ -163,8 +170,8 @@ def main(argv=None):
             if args.out:
                 out.save(args.out, out.tables(results, standing, called.table(), others, now))
             # A task's name can hold what the terminal cannot show, and that must not stop the report.
-            shown = sys.stdout.encoding or "utf-8"
-            print(report(results, others, called.table(), standing, now).encode(shown, "replace").decode(shown))
+            encoding = sys.stdout.encoding or "utf-8"
+            print(report(results, others, called.table(), standing, now).encode(encoding, "replace").decode(encoding))
     except (ValueError, OSError) as wrong:
         parser.error(str(wrong))
     return 0

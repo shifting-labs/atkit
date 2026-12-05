@@ -13,7 +13,6 @@ import webbrowser
 from atkit import labels
 from atkit.out import replace
 
-FILE = Path.home() / ".atkit" / "labels.json"
 BAR = 80  # the agreement, in percent, at which AtKit's labels count as matching a person's
 NAMED = 6  # the files named for a result
 MOST = 10_000  # the bytes the page may send in one answer
@@ -50,7 +49,7 @@ class Check:
     person can stop and go on later, and a rule can change and be scored again without labelling again. The file holds
     each result's task, its time and the answer: no path and no text."""
 
-    def __init__(self, results, path=FILE, said=None, size=labels.SIZE):
+    def __init__(self, results, path, said=None, size=labels.SIZE):
         self.results, self.path, self.lock = list(results), Path(path), threading.Lock()
         self.saved = load(self.path)
         if not self.saved["drawn"]:

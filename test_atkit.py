@@ -25,9 +25,9 @@ import urllib.request
 import atkit
 from atkit import claude_code, cli, codex, events, judge, kept, lanes, out, page, sources, stages, writer
 
-# No test reads this machine's own Codex logs or applications' events: a test that wants some makes its own.
+# No test reads this machine's own Codex logs or AtKit's own folder: a test that wants some makes its own.
 os.environ["CODEX_HOME"] = str(Path(__file__).with_name("no codex here"))
-sources.EVENTS = Path(__file__).with_name("no events here")
+os.environ["ATKIT_HOME"] = str(Path(__file__).with_name("no atkit here"))
 
 START = datetime(2026, 1, 1, tzinfo=timezone.utc)
 EXAMPLES = Path(__file__).parent / "examples" / "events"
@@ -1469,7 +1469,7 @@ class TestClaudeCode(unittest.TestCase):
             said = io.StringIO()
             with contextlib.redirect_stderr(said), self.assertRaises(SystemExit):
                 cli.main([command])
-            self.assertIn(f"found no agent logs: no Claude Code or Codex sessions, and no application's events in ~/.atkit/events. Name a folder of events: atkit {command} FOLDER",
+            self.assertIn(f"found no agent logs: no Claude Code or Codex sessions, and no events in {cli.shown(sources.inbox())}. Name a folder of events: atkit {command} FOLDER",
                           said.getvalue())
             self.assertNotIn("Reading", said.getvalue())
 
@@ -1599,17 +1599,16 @@ class TestSources(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
-        for module, name, value in ((claude_code, "HOME", self.root / "claude"), (sources, "EVENTS", self.root / "events")):
-            self.addCleanup(setattr, module, name, getattr(module, name))
-            setattr(module, name, value)
-        environ = mock.patch.dict(os.environ, {"CODEX_HOME": str(self.root / "codex")})
+        self.addCleanup(setattr, claude_code, "HOME", claude_code.HOME)
+        claude_code.HOME = self.root / "claude"
+        environ = mock.patch.dict(os.environ, {"CODEX_HOME": str(self.root / "codex"), "ATKIT_HOME": str(self.root / "atkit")})
         environ.start()
         self.addCleanup(environ.stop)
 
     def app(self, *written):
-        (self.root / "events" / "an-app").mkdir(parents=True)
+        (self.root / "atkit" / "events" / "an-app").mkdir(parents=True)
         lines = [{"format": "atkit", "version": events.VERSION}, *written]
-        (self.root / "events" / "an-app" / "t1.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+        (self.root / "atkit" / "events" / "an-app" / "t1.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
 
     def codex(self, **files):
         day = self.root / "codex" / "sessions" / "2026" / "01" / "01"
@@ -2087,6 +2086,10 @@ class TestOut(unittest.TestCase):
             self.assertEqual((counts["all"], made["summary"]["work"], len({table["made"] for table in made.values()})), (3, {"moving": 0, "stuck": 2, "done": 1}, 1))
             self.assertEqual([row["name"] for row in made["calls"]["rows"]], ["pytest", "edit"])
             self.assertEqual([row["task"] for row in made["work"]["rows"]], ["fix-date-parse", "add-retry", "rename-flag"])
+            # --out with no folder named saves in AtKit's own folder.
+            with mock.patch.dict(os.environ, {"ATKIT_HOME": str(Path(name) / "atkit")}), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["report", str(EXAMPLES), "--out"]), 0)
+            self.assertEqual(sorted(path.name for path in (Path(name) / "atkit" / "reports").iterdir()), sorted(path.name for path in folder.iterdir()))
             # Without a folder named, nothing is saved. One that cannot be made is said at once, before the events are read.
             (Path(name) / "file").write_text("")
             said, read = io.StringIO(), events.read
@@ -2321,6 +2324,10 @@ class TestPage(unittest.TestCase):
             cli.main(["ui", "--labels", str(Path(folder.name) / "other.json")])
         (item,) = served[1][0].items()["items"]
         self.assertEqual((served[1][1], item["files"], item["asked"], item["answered"], item["next"]), (0, ["app.py"], "please", "done", "please"))
+        # With no file named, the answers are kept in AtKit's own folder.
+        with mock.patch.dict(os.environ, {"ATKIT_HOME": str(Path(folder.name) / "atkit")}), contextlib.redirect_stderr(io.StringIO()):
+            cli.main(["ui", str(EXAMPLES)])
+        self.assertEqual(served[2][0].path, Path(folder.name) / "atkit" / "labels.json")
 
 
 if __name__ == "__main__":
