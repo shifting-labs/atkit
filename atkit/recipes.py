@@ -9,7 +9,8 @@ person confirms once for an experiment, and AtKit fills in the modules and the t
 - "name" says how a test is named to "test": "class", its file's name without the extension, or "path", its path from
   its module's folder; "sep" joins the names, and the modules;
 - "env" is what lets the agent's own builds and the tests work without the network, and keeps what they write in the
-  copy: a setting may name others, as $HOME.
+  copy: a setting may name others, as $HOME, and one that is not set reads as nothing. TMPDIR is the copy's own
+  .atkit/tmp unless the recipe says otherwise, since an agent's sandbox may not let it write anywhere else.
 
 `{workspace}` in any of them is the folder of the copy they run in, where every command starts, and `.atkit` in it is
 AtKit's own, which git leaves out. AtKit proposes a recipe from the build files it sees, for Maven, Gradle, pytest and
@@ -18,6 +19,7 @@ npm, and the person may change any of it."""
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shlex
 import subprocess
 from xml.etree import ElementTree
@@ -26,6 +28,8 @@ from atkit import lanes
 
 LIMIT = 4 * 3600  # ponytail: one limit for any build or test command; the experiment's own once a repository needs more
 FIELDS = {"prepare": str, "test": str, "reports": str, "build_file": str, "name": str, "sep": str, "env": dict}
+# Java takes its temporary folder from this setting alone, not from TMPDIR, and every java it starts reads it.
+JAVA_TMP = "$JDK_JAVA_OPTIONS -Djava.io.tmpdir={workspace}/.atkit/tmp"
 CODE = {".java", ".kt", ".scala", ".groovy", ".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".rs", ".rb", ".cs"}
 
 
@@ -53,8 +57,13 @@ def filled(command, workspace, **values):
 
 
 def environment(recipe, workspace):
-    """The environment the agent's builds and the tests run in: this machine's, and the recipe's settings."""
-    return {**os.environ, **{name: os.path.expandvars(value.replace("{workspace}", str(workspace))) for name, value in recipe["env"].items()}}
+    """The environment the agent's builds and the tests run in: this machine's, the copy's own temporary folder, and the
+    recipe's settings."""
+
+    def expanded(value):
+        return re.sub(r"\$(?:\{(\w+)\}|(\w+))", lambda found: os.environ.get(found[1] or found[2], ""), value.replace("{workspace}", str(workspace)))
+
+    return {**os.environ, "TMPDIR": str(Path(workspace) / ".atkit" / "tmp"), **{name: expanded(value) for name, value in recipe["env"].items()}}
 
 
 def shell(command, workspace, env, log, limit=LIMIT):
@@ -145,7 +154,7 @@ def propose(folder):
         return "Maven", {"prepare": f"{mvn} -B -ntp {local} install -DskipTests -pl {{modules}} -am",
                          "test": f"{mvn} -B -ntp test -pl {{module}} -am -Dtest={{tests}} -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false",
                          "reports": "{module}/target/surefire-reports/TEST-*.xml", "build_file": "pom.xml", "name": "class", "sep": ",",
-                         "env": {"MAVEN_ARGS": f"-o {local}"}}
+                         "env": {"MAVEN_ARGS": f"-o {local}", "JDK_JAVA_OPTIONS": JAVA_TMP}}
     if has("build.gradle.kts", "build.gradle", "settings.gradle.kts", "settings.gradle"):
         # Each copy has a Gradle home of its own, which reads the person's downloads as they are. Compiling the tests
         # downloads only what they compile against, so a small script also downloads what they run with.
@@ -155,7 +164,7 @@ def propose(folder):
                                      f"{home} {gradle} --no-daemon --init-script {{workspace}}/.atkit/resolve.gradle testClasses atkitResolve", "test": f"{gradle} --no-daemon --offline -p {{module}} test --tests {{tests}}",
                           "reports": "{module}/build/test-results/test/TEST-*.xml",
                           "build_file": "build.gradle.kts" if has("build.gradle.kts", "settings.gradle.kts") else "build.gradle", "name": "class", "sep": " --tests ",
-                          "env": {"GRADLE_USER_HOME": "{workspace}/.atkit/gradle", "GRADLE_RO_DEP_CACHE": "$HOME/.gradle/caches"}}
+                          "env": {"GRADLE_USER_HOME": "{workspace}/.atkit/gradle", "GRADLE_RO_DEP_CACHE": "$HOME/.gradle/caches", "JDK_JAVA_OPTIONS": JAVA_TMP}}
     report = "--junitxml={workspace}/.atkit/junit.xml"
     if has("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini", "requirements.txt"):
         python = "{workspace}/.atkit/venv/bin/python"

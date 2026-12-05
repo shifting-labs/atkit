@@ -101,7 +101,8 @@ def fetch(folder, repo, commit):
 def workspace(repo, commit, folder):
     """A copy of a repository at a commit, in a folder that must not be there yet. It is a repository of its own that
     holds the history up to the commit and nothing after it, on a branch named main, with no remote: nothing later is
-    there to find, and nothing can be pushed anywhere. AtKit's own files in it, under .atkit, are kept out of git."""
+    there to find, and nothing can be pushed anywhere. AtKit's own files in it, under .atkit, are kept out of git, and
+    .atkit/tmp is its temporary folder."""
     folder = Path(folder)
     folder.mkdir(parents=True)
     git(folder, "-c", "init.defaultBranch=main", "init", "--quiet")
@@ -109,6 +110,7 @@ def workspace(repo, commit, folder):
     git(folder, "reset", "--quiet", "--hard", commit)
     with open(folder / ".git" / "info" / "exclude", "a", encoding="utf-8") as exclude:
         exclude.write("/.atkit/\n")
+    (folder / ".atkit" / "tmp").mkdir(parents=True)  # the copy's own temporary folder, which every sandbox lets it write
     return folder
 
 

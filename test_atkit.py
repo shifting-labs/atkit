@@ -2558,7 +2558,7 @@ class TestTasks(Made, unittest.TestCase):
         self.assertEqual(self.git("log", "--all", "--format=%H", folder=copy).split(), [self.docs, self.base])
         self.assertEqual((self.git("remote", folder=copy), self.git("branch", "--show-current", folder=copy)), ("", "main"))
         self.assertFalse((copy / ".git" / "FETCH_HEAD").exists())  # which would name the repository it came from
-        (copy / ".atkit").mkdir()
+        self.assertTrue((copy / ".atkit" / "tmp").is_dir())
         (copy / ".atkit" / "cache").write_text("built")
         self.assertEqual(self.git("status", "--porcelain", folder=copy), "")
         twin = tasks.cloned(copy, self.root / "work" / "twin")
@@ -2587,7 +2587,10 @@ class TestTasks(Made, unittest.TestCase):
             with self.assertRaisesRegex(ValueError, words):
                 recipes.checked(broken)
         with mock.patch.dict(os.environ, {"ATKIT_TEST_HOME": "/h"}):
-            self.assertEqual(recipes.environment({**self.RECIPE, "env": {"A": "{workspace}/x", "B": "$ATKIT_TEST_HOME/y"}}, Path("/w")), {**os.environ, "A": "/w/x", "B": "/h/y"})
+            os.environ.pop("ATKIT_TEST_UNSET", None)
+            self.assertEqual(recipes.environment({**self.RECIPE, "env": {"A": "{workspace}/x", "B": "$ATKIT_TEST_HOME/y", "C": "${ATKIT_TEST_UNSET} -Dz"}}, Path("/w")),
+                             {**os.environ, "TMPDIR": "/w/.atkit/tmp", "A": "/w/x", "B": "/h/y", "C": " -Dz"})
+            self.assertEqual(recipes.environment({**self.RECIPE, "env": {"TMPDIR": "/t"}}, Path("/w"))["TMPDIR"], "/t")
         self.assertEqual(recipes.test(self.RECIPE, self.repo, ["tests/test_app.py", "README.md", "tests/gone.py"], self.root / "log"),
                          {"test_app.test_add": "passed", "test_app.test_zero": "passed"})
         self.assertIn("run_tests.py tests/test_app.py\n", (self.root / "log").read_text())
@@ -2633,10 +2636,11 @@ class TestTasks(Made, unittest.TestCase):
         self.assertEqual((kind, maven["prepare"].split()[0], maven["build_file"], maven["name"], maven["sep"]), ("Maven", "./mvnw", "pom.xml", "class", ","))
         self.assertIn("-Dmaven.repo.local={workspace}/.atkit/m2 ", maven["prepare"])  # never over what the person installed in their own
         self.assertTrue(maven["env"]["MAVEN_ARGS"].startswith("-o -Dmaven.repo.local={workspace}/.atkit/m2 "))
+        self.assertEqual(maven["env"]["JDK_JAVA_OPTIONS"], "$JDK_JAVA_OPTIONS -Djava.io.tmpdir={workspace}/.atkit/tmp")  # Java does not read TMPDIR
         self.assertEqual(proposed(**{"pom.xml": ""})[1]["test"].split()[0], "mvn")
         kind, gradle = proposed(**{"settings.gradle.kts": "", "gradlew": ""})
         self.assertEqual((kind, gradle["test"].split()[0], gradle["build_file"], gradle["sep"]), ("Gradle", "./gradlew", "build.gradle.kts", " --tests "))
-        self.assertEqual(gradle["env"], {"GRADLE_USER_HOME": "{workspace}/.atkit/gradle", "GRADLE_RO_DEP_CACHE": "$HOME/.gradle/caches"})
+        self.assertEqual(gradle["env"], {"GRADLE_USER_HOME": "{workspace}/.atkit/gradle", "GRADLE_RO_DEP_CACHE": "$HOME/.gradle/caches", "JDK_JAVA_OPTIONS": recipes.JAVA_TMP})
         self.assertEqual(proposed(**{"build.gradle": ""})[1]["build_file"], "build.gradle")
         kind, python = proposed(**{"pyproject.toml": "", "requirements-dev.txt": ""})
         self.assertEqual((kind, python["build_file"], python["name"]), ("pytest", "pyproject.toml", "path"))
@@ -3028,11 +3032,16 @@ class TestExperiments(Made, unittest.TestCase):
             experiments.go("nothing", False)
 
     def test_work_waits_until_less_than_half_of_the_machine_is_busy(self):
-        loads = iter([(9.0, 0, 0), (8.5, 0, 0), (7.9, 0, 0)])
-        with mock.patch.object(experiments, "BUSY", 0.5), mock.patch.object(os, "cpu_count", lambda: 16), \
-                mock.patch.object(os, "getloadavg", lambda: next(loads)), mock.patch.object(time, "sleep") as slept:
+        shares = iter([0.9, 0.6, 0.4])
+        with mock.patch.object(experiments, "BUSY", 0.5), mock.patch.object(experiments, "busy", lambda: next(shares)), mock.patch.object(time, "sleep") as slept:
             experiments.free(self.told.append)
         self.assertEqual((slept.call_count, self.told), (2, ["Waiting for the machine to be free before the next run."]))
+        # What ps says every process used, over all the processors.
+        printed = subprocess.CompletedProcess([], 0, stdout=" 150.0\n  50.5\n   0.0\n bad\n")
+        with mock.patch.object(subprocess, "run", return_value=printed), mock.patch.object(os, "cpu_count", lambda: 4):
+            self.assertAlmostEqual(experiments.busy(), 0.50125)
+        with mock.patch.object(subprocess, "run", side_effect=OSError):
+            self.assertEqual(experiments.busy(), 0.0)
 
     def test_the_command_makes_an_experiment_and_says_what_is_wrong(self):
         with contextlib.redirect_stderr(io.StringIO()) as said:

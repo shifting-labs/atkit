@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import statistics
+import subprocess
 import sys
 import time
 
@@ -110,11 +111,22 @@ def alone():
         yield
 
 
+def busy():
+    """The share of the machine's processors in use of late, from what ps says each process used. Not the load
+    average, which on a Mac counts waiting threads too and stays high on an idle machine.
+    ponytail: ps; on Linux it says a process's whole life, which understates a burst that began a moment ago."""
+    try:
+        printed = subprocess.run(["ps", "-A", "-o", "%cpu="], capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return 0.0
+    return sum(float(one) for one in printed.split() if one.replace(".", "", 1).isdigit()) / 100 / (os.cpu_count() or 1)
+
+
 def free(tell, wait=60):
-    """Wait until the machine is free: until less than half of its processors are busy, over the last minute. A build
-    or a run that starts on a busy machine slows what else runs there, and is slowed by it."""
+    """Wait until the machine is free: until less than half of its processors are busy. A build or a run that starts
+    on a busy machine slows what else runs there, and is slowed by it."""
     told = False
-    while hasattr(os, "getloadavg") and os.getloadavg()[0] > BUSY * (os.cpu_count() or 1):
+    while busy() > BUSY:
         if not told:
             tell("Waiting for the machine to be free before the next run.")
             told = True
