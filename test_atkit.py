@@ -24,7 +24,7 @@ import urllib.error
 import urllib.request
 
 import atkit
-from atkit import claude_code, cli, codex, events, judge, kept, lanes, out, page, recipes, runs, sources, stages, tasks, writer
+from atkit import claude_code, cli, codex, events, judge, kept, lanes, out, page, recipes, runs, scoring, sources, stages, tasks, writer
 
 # No test reads this machine's own Codex logs or AtKit's own folder: a test that wants some makes its own.
 os.environ["CODEX_HOME"] = str(Path(__file__).with_name("no codex here"))
@@ -2489,7 +2489,8 @@ class Made:
         self.git("init", "--quiet", "--initial-branch=main")
         self.base = self.commit({"run_tests.py": RUNNER, "app.py": "def add(a, b):\n    return a - b\n",
                                  "tests/test_app.py": "from app import add\n\ndef test_zero():\n    assert add(0, 0) == 0\n",
-                                 "tests/test_old.py": "from app import add\n\ndef test_old():\n    assert add(1, 1) == 0\n"})
+                                 "tests/test_old.py": "from app import add\n\ndef test_old():\n    assert add(1, 1) == 0\n",
+                                 "tests/test_other.py": "from app import add\n\ndef test_other():\n    assert add(2, 0) == 2\n\ndef test_wrong():\n    assert add(1, 1) == 3\n"})
         self.docs = self.commit({"README.md": "An app\n"})
         # Pull request 7 fixes add, rebased onto main as its two commits; pull request 8 adds sub, squashed into one.
         self.commit({"app.py": "def add(a, b):\n    return a + b\n"})
@@ -2819,6 +2820,82 @@ class TestRuns(Made, unittest.TestCase):
         self.assertEqual(argv[1], "sandbox")
         self.assertIn("sandbox_workspace_write.network_access=false", argv)
         self.assertEqual(argv[argv.index("--") + 1:argv.index("--") + 3], [sys.executable, "-c"])
+
+
+class TestScoring(Made, unittest.TestCase):
+    FIXED = "def add(a, b):\n    return a + b\n"
+
+    def setUp(self):
+        super().setUp()
+        self.task = self.tasks()["7"]
+        self.log = self.root / "7.log"
+        self.prepared = tasks.ready(self.task, self.repo, self.RECIPE, self.root / "work" / "7" / "start", self.log)
+        self.task["check"] = tasks.check(self.task, self.repo, self.RECIPE, self.prepared, self.root / "work" / "7" / "check", self.log)
+        self.files = scoring.existing(self.prepared, self.RECIPE, self.task["files"])
+        self.before = scoring.baseline(self.RECIPE, self.prepared, self.root / "work" / "7" / "baseline", self.files, self.log)
+        self.runs = 0
+
+    def scored(self, changes, before=False, task=None, prepared=None, recipe=None):
+        """A run's score, where the agent made these changes in its copy."""
+        self.runs += 1
+        copy = tasks.cloned(prepared or self.prepared, self.root / "work" / "7" / f"run-{self.runs}")
+        for name, text in changes.items():
+            (copy / name).write_text(text)
+        return scoring.score(task or self.task, recipe or self.RECIPE, copy, self.repo, self.files, self.before if before is False else before, self.log)
+
+    def test_the_existing_tests_are_those_of_the_touched_modules_as_they_were_at_the_starting_point(self):
+        self.assertEqual(self.files, ["tests/test_app.py", "tests/test_old.py", "tests/test_other.py"])
+        self.assertEqual(self.before, {"test_app.test_zero": "passed", "test_old.test_old": "passed", "test_other.test_other": "passed", "test_other.test_wrong": "failed"})
+        self.assertFalse((self.root / "work" / "7" / "baseline").exists())
+        (self.prepared / "lib").mkdir()
+        (self.prepared / "lib" / "run_tests.py").write_text(RUNNER)  # a module of its own, which the task does not touch
+        (self.prepared / "lib" / "tests").mkdir()
+        (self.prepared / "lib" / "tests" / "test_lib.py").write_text("def test_x():\n    pass\n")
+        self.git("add", "--all", folder=self.prepared)
+        self.assertEqual(scoring.existing(self.prepared, self.RECIPE, ["app.py"]), self.files)
+
+    def test_a_run_solves_its_task_when_the_pull_requests_tests_pass_and_nothing_regressed(self):
+        fixed = self.scored({"app.py": self.FIXED, "tests/test_fix.py": "from app import add\n\ndef test_fix():\n    assert add(2, 2) == 4\n"})
+        # test_wrong fails after the fix too, but it failed at the starting point already: no regression.
+        self.assertEqual(fixed, {"built": True, "solved": True, "passed": 2, "of": 2, "regressions": [], "removed": 0,
+                                 "own": {"files": 1, "new": 1, "fail_at_start": 1, "pass_at_merge": 1}})
+        wrong = self.scored({"app.py": "def add(a, b):\n    return a * b\n"})
+        self.assertEqual(wrong, {"built": True, "solved": False, "passed": 1, "of": 2, "regressions": ["test_other.test_other"], "removed": 0,
+                                 "own": {"files": 0, "new": 0, "fail_at_start": 0, "pass_at_merge": 0}})
+        careless = self.scored({"app.py": "def add(a, b):\n    return a + b if a != 2 else 0\n"})
+        self.assertEqual((careless["solved"], careless["passed"], careless["regressions"]), (False, 2, ["test_other.test_other"]))
+        broken = self.scored({"app.py": "def add(a, b) return\n"})
+        self.assertEqual(broken, {"built": False, "solved": False, "passed": 0, "of": 2, "regressions": None, "removed": 0, "own": None})
+        # A careless fix whose broken test the agent removed: the test cannot fail, and its removal is counted.
+        self.runs += 1
+        copy = tasks.cloned(self.prepared, self.root / "work" / "7" / f"run-{self.runs}")
+        (copy / "app.py").write_text("def add(a, b):\n    return a + b if a != 2 else 0\n")
+        (copy / "tests" / "test_other.py").unlink()
+        hidden = scoring.score(self.task, self.RECIPE, copy, self.repo, self.files, self.before, self.log)
+        self.assertEqual((hidden["solved"], hidden["regressions"], hidden["removed"], hidden["own"]["files"]), (True, [], 1, 0))
+        unknown = self.scored({"app.py": self.FIXED}, before=None)  # the existing tests did not build at the starting point
+        self.assertEqual((unknown["solved"], unknown["regressions"]), (True, None))
+
+    def test_the_pull_requests_version_of_a_test_file_wins_and_the_agents_new_tests_are_judged_both_ways(self):
+        mine = "from app import add\n\ndef test_zero():\n    assert add(0, 0) == 0\n\ndef test_mine():\n    assert add(3, 3) == 6\n"
+        made = self.scored({"app.py": self.FIXED, "tests/test_app.py": mine})
+        # The pull request's test_add ran though the agent's file had none, and only test_mine is new: test_zero was there.
+        self.assertEqual(made, {"built": True, "solved": True, "passed": 2, "of": 2, "regressions": [], "removed": 0,
+                                "own": {"files": 1, "new": 1, "fail_at_start": 1, "pass_at_merge": 1}})
+        # A test of the agent's own that cannot build at the starting point or the merge is counted, and said to be unknown both ways.
+        own = self.scored({"app.py": self.FIXED + "\ndef double(a):\n    return 2 * a\n", "tests/test_double.py": "from app import double\n\ndef test_double():\n    assert double(2) == 4\n"})
+        self.assertEqual(own["own"], {"files": 1, "new": 0, "fail_at_start": None, "pass_at_merge": None})
+
+    def test_the_pull_requests_new_tests_are_gone_when_the_agents_own_run_at_the_starting_point(self):
+        task = {**self.tasks()["8"], "check": {"proves": ["test_sub.test_sub"], "holds": []}}
+        prepared = tasks.ready(task, self.repo, self.RECIPE, self.root / "work" / "8" / "start", self.log)
+        seen = self.root / "seen.txt"
+        recipe = {**self.RECIPE, "test": f"ls tests >> {shlex.quote(str(seen))} && echo -- >> {shlex.quote(str(seen))} && " + self.RECIPE["test"]}
+        made = self.scored({"app.py": self.FIXED + "\ndef sub(a, b):\n    return a - b\n", "tests/test_mine.py": "from app import add\n\ndef test_mine():\n    assert add(1, 1) == 2\n"},
+                           task=task, prepared=prepared, recipe=recipe)
+        self.assertEqual((made["solved"], made["own"]), (True, {"files": 1, "new": 1, "fail_at_start": 0, "pass_at_merge": 1}))
+        after, at_start, at_merge = seen.read_text().split("--\n")[:3]
+        self.assertEqual(("test_sub.py" in after, "test_sub.py" in at_start, "test_sub.py" in at_merge), (True, False, True))
 
 
 if __name__ == "__main__":
