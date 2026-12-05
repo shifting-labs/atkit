@@ -111,7 +111,8 @@ def alone():
 
 
 def free(tell, wait=60):
-    """Wait until the machine is free: until less than half of its processors are busy, over the last minute."""
+    """Wait until the machine is free: until less than half of its processors are busy, over the last minute. A build
+    or a run that starts on a busy machine slows what else runs there, and is slowed by it."""
     told = False
     while hasattr(os, "getloadavg") and os.getloadavg()[0] > BUSY * (os.cpu_count() or 1):
         if not told:
@@ -154,6 +155,7 @@ def go(name, agents_too, tell=say):
             here, log = work / task["id"], place / "logs" / f"{task['id']}.log"
             log.parent.mkdir(parents=True, exist_ok=True)
             shutil.rmtree(here, ignore_errors=True)
+            free(tell)  # a large repository's build is heavy work too
             tell(f"Task {task['id']}: building it at its starting point.")
             try:
                 prepared = tasks.ready(task, repo, recipe, here / "start", log)

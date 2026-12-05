@@ -3027,6 +3027,13 @@ class TestExperiments(Made, unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "there is no experiment named nothing"):
             experiments.go("nothing", False)
 
+    def test_work_waits_until_less_than_half_of_the_machine_is_busy(self):
+        loads = iter([(9.0, 0, 0), (8.5, 0, 0), (7.9, 0, 0)])
+        with mock.patch.object(experiments, "BUSY", 0.5), mock.patch.object(os, "cpu_count", lambda: 16), \
+                mock.patch.object(os, "getloadavg", lambda: next(loads)), mock.patch.object(time, "sleep") as slept:
+            experiments.free(self.told.append)
+        self.assertEqual((slept.call_count, self.told), (2, ["Waiting for the machine to be free before the next run."]))
+
     def test_the_command_makes_an_experiment_and_says_what_is_wrong(self):
         with contextlib.redirect_stderr(io.StringIO()) as said:
             self.assertEqual(cli.main(["experiment", "new", "cli", "--repo", str(self.repo), "--github", "owner/name", "--limit", "90", "--agent", "Codex=model-c"]), 0)
