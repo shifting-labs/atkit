@@ -4,14 +4,18 @@ person confirms once for an experiment, and AtKit fills in the modules and the t
 - "prepare" downloads what the build needs and builds the modules a task touches, `{modules}`, once at the task's
   starting point, with the network;
 - "test" runs named tests, `{tests}`, of one module, `{module}`, with no network, and leaves JUnit XML reports where
-  "reports" says, from the module's folder;
+  "reports" says, from the repository's root;
 - "build_file" marks a module's folder: a file belongs to the nearest folder above it that holds one;
 - "name" says how a test is named to "test": "class", its file's name without the extension, or "path", its path from
-  the repository's root; "sep" joins the names, and the modules;
-- "env" is what lets the agent's own builds and the tests work without the network.
+  its module's folder; "sep" joins the names, and the modules;
+- "env" is what lets the agent's own builds and the tests work without the network, and keeps what they write in the
+  copy: a setting may name others, as $HOME.
 
-`{workspace}` in any of them is the folder of the copy they run in. Every command runs in that folder."""
+`{workspace}` in any of them is the folder of the copy they run in, where every command starts, and `.atkit` in it is
+AtKit's own, which git leaves out. AtKit proposes a recipe from the build files it sees, for Maven, Gradle, pytest and
+npm, and the person may change any of it."""
 
+import json
 import os
 from pathlib import Path, PurePosixPath
 import shlex
@@ -32,6 +36,8 @@ def checked(recipe):
     for field, kind in FIELDS.items():
         if not isinstance(recipe.get(field), kind):
             raise ValueError(f"the recipe has no {field}")
+    if not recipe["test"].strip() or not recipe["reports"].strip():
+        raise ValueError("the recipe does not say how to run tests yet: fill in its test and reports")
     if recipe["name"] not in ("class", "path"):
         raise ValueError('the recipe names tests by "class" or by "path"')
     if not all(isinstance(value, str) for value in recipe["env"].values()):
@@ -48,7 +54,7 @@ def filled(command, workspace, **values):
 
 def environment(recipe, workspace):
     """The environment the agent's builds and the tests run in: this machine's, and the recipe's settings."""
-    return {**os.environ, **{name: value.replace("{workspace}", str(workspace)) for name, value in recipe["env"].items()}}
+    return {**os.environ, **{name: os.path.expandvars(value.replace("{workspace}", str(workspace))) for name, value in recipe["env"].items()}}
 
 
 def shell(command, workspace, env, log, limit=LIMIT):
@@ -110,13 +116,65 @@ def test(recipe, workspace, files, log, limit=LIMIT):
             modules.setdefault(module(workspace, path, recipe["build_file"]), []).append(path)
     found = {}
     for folder, paths in sorted(modules.items()):
-        names = [PurePosixPath(path).stem if recipe["name"] == "class" else path for path in paths]
-        for old in (workspace / folder).glob(recipe["reports"]):
+        names = [PurePosixPath(path).stem if recipe["name"] == "class" else str(PurePosixPath(path).relative_to(folder)) for path in paths]
+        reports = str(PurePosixPath(recipe["reports"].replace("{module}", folder)))
+        for old in workspace.glob(reports):
             old.unlink()  # a report from an earlier run would read as this one's
         command = filled(recipe["test"], workspace, module=shlex.quote(folder), tests=recipe["sep"].join(map(shlex.quote, names)))
         code = shell(command, workspace, environment(recipe, workspace), log, limit)
-        ran = outcomes(workspace / folder, recipe["reports"])
+        ran = outcomes(workspace, reports)
         if code is None or (code and not ran):
             return None
         found.update(ran)
     return found
+
+
+def propose(folder):
+    """A recipe for a repository from the build files at its root, as (the build tool it is for, the recipe). For one
+    AtKit cannot tell, (None, a recipe with no commands), for the person to fill in. What a build writes outside the
+    copy, such as the packages it downloads, is kept in the copy, so that the agent's own builds can write there."""
+    root = Path(folder)
+
+    def has(*names):
+        return next((name for name in names if (root / name).is_file()), None)
+
+    if has("pom.xml"):
+        # Each copy has a Maven repository of its own, which reads the person's as it is, so that a build installs
+        # nothing over what the person built themselves.
+        mvn, local = "./mvnw" if has("mvnw") else "mvn", "-Dmaven.repo.local={workspace}/.atkit/m2 -Dmaven.repo.local.tail=$HOME/.m2/repository"
+        return "Maven", {"prepare": f"{mvn} -B -ntp {local} install -DskipTests -pl {{modules}} -am",
+                         "test": f"{mvn} -B -ntp test -pl {{module}} -am -Dtest={{tests}} -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false",
+                         "reports": "{module}/target/surefire-reports/TEST-*.xml", "build_file": "pom.xml", "name": "class", "sep": ",",
+                         "env": {"MAVEN_ARGS": f"-o {local}"}}
+    if has("build.gradle.kts", "build.gradle", "settings.gradle.kts", "settings.gradle"):
+        # Each copy has a Gradle home of its own, which reads the person's downloads as they are. Compiling the tests
+        # downloads only what they compile against, so a small script also downloads what they run with.
+        gradle, home = "./gradlew" if has("gradlew") else "gradle", "GRADLE_USER_HOME={workspace}/.atkit/gradle GRADLE_RO_DEP_CACHE=$HOME/.gradle/caches"
+        script = "allprojects { tasks.register('atkitResolve') { doLast { project.configurations.matching { it.name == 'testRuntimeClasspath' }.each { it.files } } } }"
+        return "Gradle", {"prepare": f'mkdir -p {{workspace}}/.atkit && echo "{script}" > {{workspace}}/.atkit/resolve.gradle && '
+                                     f"{home} {gradle} --no-daemon --init-script {{workspace}}/.atkit/resolve.gradle testClasses atkitResolve", "test": f"{gradle} --no-daemon --offline -p {{module}} test --tests {{tests}}",
+                          "reports": "{module}/build/test-results/test/TEST-*.xml",
+                          "build_file": "build.gradle.kts" if has("build.gradle.kts", "settings.gradle.kts") else "build.gradle", "name": "class", "sep": " --tests ",
+                          "env": {"GRADLE_USER_HOME": "{workspace}/.atkit/gradle", "GRADLE_RO_DEP_CACHE": "$HOME/.gradle/caches"}}
+    report = "--junitxml={workspace}/.atkit/junit.xml"
+    if has("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini", "requirements.txt"):
+        python = "{workspace}/.atkit/venv/bin/python"
+        installs = [f"python3 -m venv {{workspace}}/.atkit/venv", f"{python} -m pip install --upgrade pip pytest", *([f"{python} -m pip install -e ."] if has("pyproject.toml", "setup.py") else []),
+                    *(f"{python} -m pip install -r {path.name}" for path in sorted(root.glob("requirements*.txt")))]
+        return "pytest", {"prepare": " && ".join(installs), "test": f"cd {{module}} && {python} -m pytest -p no:cacheprovider {report} {{tests}}",
+                          "reports": ".atkit/junit.xml", "build_file": has("pyproject.toml", "setup.py", "setup.cfg") or "", "name": "path", "sep": " ",
+                          "env": {"VIRTUAL_ENV": "{workspace}/.atkit/venv", "PATH": "{workspace}/.atkit/venv/bin:$PATH", "PIP_CACHE_DIR": "{workspace}/.atkit/pip"}}
+    if has("package.json"):
+        try:
+            package = json.loads((root / "package.json").read_text(encoding="utf-8"))
+        except ValueError:
+            package = {}
+        tools = {name for part in ("dependencies", "devDependencies") if isinstance(package, dict) and isinstance(package.get(part), dict) for name in package[part]}
+        install, output = "npm ci" if has("package-lock.json", "npm-shrinkwrap.json") else "npm install", "{workspace}/.atkit/junit.xml"
+        test = (f"cd {{module}} && npx --no-install vitest run --reporter=junit --outputFile={output} {{tests}}" if "vitest" in tools
+                else f"cd {{module}} && npx --no-install jest --ci --reporters=jest-junit {{tests}}" if "jest" in tools
+                else f"cd {{module}} && npx --no-install mocha --reporter xunit --reporter-option output={output} {{tests}}" if "mocha" in tools else "")
+        return "npm", {"prepare": install + (" && npm install --no-save jest-junit" if "jest" in tools and "vitest" not in tools else ""), "test": test,
+                       "reports": ".atkit/junit.xml", "build_file": "package.json", "name": "path", "sep": " ",
+                       "env": {"npm_config_cache": "{workspace}/.atkit/npm", "JEST_JUNIT_OUTPUT_FILE": "{workspace}/.atkit/junit.xml"}}
+    return None, {"prepare": "", "test": "", "reports": "", "build_file": "", "name": "path", "sep": " ", "env": {}}

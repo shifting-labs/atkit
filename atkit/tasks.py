@@ -131,9 +131,15 @@ def overlay(folder, repo, commit, paths):
 
 def ready(task, repo, recipe, folder, log):
     """A task's workspace at its starting point, built as the recipe says, with the network. The copies the agents and
-    the checks work in are made from it. None where the build failed."""
+    the checks work in are made from it. What the build made there that git would show is left out of git, so that it
+    never reads as the agent's work. None where the build failed."""
     copy = workspace(repo, task["start"], folder)
-    return copy if recipes.prepare(recipe, copy, task["files"], log) else None
+    if not recipes.prepare(recipe, copy, task["files"], log):
+        return None
+    made = git(copy, "ls-files", "-z", "--others", "--exclude-standard", "--directory")
+    with open(copy / ".git" / "info" / "exclude", "a", encoding="utf-8") as exclude:
+        exclude.write("".join(f"/{path}\n" for path in made.split("\0") if path))
+    return copy
 
 
 def check(task, repo, recipe, prepared, folder, log):

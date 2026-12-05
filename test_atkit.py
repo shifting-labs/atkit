@@ -2563,6 +2563,7 @@ class TestTasks(unittest.TestCase):
             log = self.root / f"{name}.log"
             prepared = tasks.ready(task, self.repo, self.RECIPE, self.root / "work" / name / "start", log)
             self.assertEqual((prepared / "prepared.txt").read_text(), ".\n")
+            self.assertEqual(self.git("status", "--porcelain", folder=prepared), "")  # what the build made is not the agent's work
             checked[name] = tasks.check(task, self.repo, self.RECIPE, prepared, self.root / "work" / name / "check", log)
             self.assertFalse((self.root / "work" / name / "check").exists())
             self.assertEqual(self.git("log", "--all", "--format=%H", folder=prepared).split()[0], task["start"])  # the check left it as it was
@@ -2577,7 +2578,8 @@ class TestTasks(unittest.TestCase):
         for broken, words in (({**self.RECIPE, "test": None}, "no test"), ({**self.RECIPE, "name": "file"}, '"class" or by "path"'), ([], "named commands")):
             with self.assertRaisesRegex(ValueError, words):
                 recipes.checked(broken)
-        self.assertEqual(recipes.environment(self.RECIPE, Path("/w"))["ATKIT_TEST_COPY"], "/w")
+        with mock.patch.dict(os.environ, {"ATKIT_TEST_HOME": "/h"}):
+            self.assertEqual(recipes.environment({**self.RECIPE, "env": {"A": "{workspace}/x", "B": "$ATKIT_TEST_HOME/y"}}, Path("/w")), {**os.environ, "A": "/w/x", "B": "/h/y"})
         self.assertEqual(recipes.test(self.RECIPE, self.repo, ["tests/test_app.py", "README.md", "tests/gone.py"], self.root / "log"),
                          {"test_app.test_add": "passed", "test_app.test_zero": "passed"})
         self.assertIn("run_tests.py tests/test_app.py\n", (self.root / "log").read_text())
@@ -2604,6 +2606,48 @@ class TestTasks(unittest.TestCase):
                                             '<testcase classname="A" name="y[1]"/></testsuite>')
         (reports / "TEST-b.xml").write_text("<testsuite><testcase")
         self.assertEqual(recipes.outcomes(self.root, "reports/TEST-*.xml"), {"A.x": "skipped", "A.y[1]": "failed"})
+        # A module of its own: its tests are named from its folder, and its reports are found there.
+        (self.repo / "lib" / "tests").mkdir(parents=True)
+        (self.repo / "lib" / "run_tests.py").write_text(RUNNER)
+        (self.repo / "lib" / "tests" / "test_lib.py").write_text("def test_x():\n    pass\n")
+        nested = {**self.RECIPE, "test": f"cd {{module}} && {shlex.quote(sys.executable)} run_tests.py {{tests}}", "reports": "{module}/reports/TEST-*.xml"}
+        self.assertEqual(recipes.test(nested, self.repo, ["lib/tests/test_lib.py", "tests/test_app.py"], self.root / "log"),
+                         {"test_lib.test_x": "passed", "test_app.test_add": "passed", "test_app.test_zero": "passed"})
+
+    def test_a_recipe_is_proposed_from_the_build_files_at_the_root(self):
+        def proposed(**files):
+            folder = Path(tempfile.mkdtemp(dir=self.root))
+            for name, text in files.items():
+                (folder / name).write_text(text)
+            return recipes.propose(folder)
+
+        kind, maven = proposed(**{"pom.xml": "", "mvnw": "", "package.json": "{}"})
+        self.assertEqual((kind, maven["prepare"].split()[0], maven["build_file"], maven["name"], maven["sep"]), ("Maven", "./mvnw", "pom.xml", "class", ","))
+        self.assertIn("-Dmaven.repo.local={workspace}/.atkit/m2 ", maven["prepare"])  # never over what the person installed in their own
+        self.assertTrue(maven["env"]["MAVEN_ARGS"].startswith("-o -Dmaven.repo.local={workspace}/.atkit/m2 "))
+        self.assertEqual(proposed(**{"pom.xml": ""})[1]["test"].split()[0], "mvn")
+        kind, gradle = proposed(**{"settings.gradle.kts": "", "gradlew": ""})
+        self.assertEqual((kind, gradle["test"].split()[0], gradle["build_file"], gradle["sep"]), ("Gradle", "./gradlew", "build.gradle.kts", " --tests "))
+        self.assertEqual(gradle["env"], {"GRADLE_USER_HOME": "{workspace}/.atkit/gradle", "GRADLE_RO_DEP_CACHE": "$HOME/.gradle/caches"})
+        self.assertEqual(proposed(**{"build.gradle": ""})[1]["build_file"], "build.gradle")
+        kind, python = proposed(**{"pyproject.toml": "", "requirements-dev.txt": ""})
+        self.assertEqual((kind, python["build_file"], python["name"]), ("pytest", "pyproject.toml", "path"))
+        self.assertIn(" -m pip install -e . && ", python["prepare"])
+        self.assertTrue(python["prepare"].endswith(" -m pip install -r requirements-dev.txt"))
+        self.assertEqual(proposed(**{"requirements.txt": ""})[1]["build_file"], "")
+        for tool, words in (("vitest", "vitest run --reporter=junit"), ("jest", "jest --ci --reporters=jest-junit"), ("mocha", "mocha --reporter xunit")):
+            kind, npm = proposed(**{"package.json": json.dumps({"devDependencies": {tool: "1"}})})
+            self.assertEqual((kind, npm["prepare"].startswith("npm install")), ("npm", True))
+            self.assertIn(words, npm["test"])
+        self.assertEqual(proposed(**{"package.json": "not json", "package-lock.json": "{}"})[1]["prepare"], "npm ci")
+        # A repository AtKit cannot tell, or one whose test tool it does not know, needs the person to say how it is tested.
+        for files, tool in (({"Makefile": ""}, None), ({"package.json": "{}"}, "npm")):
+            kind, unknown = proposed(**files)
+            self.assertEqual(kind, tool)
+            with self.assertRaisesRegex(ValueError, "fill in its test and reports"):
+                recipes.checked(unknown)
+        for files in ({"pom.xml": ""}, {"build.gradle": ""}, {"setup.py": ""}, {"package.json": '{"dependencies": {"jest": "1"}}'}):
+            self.assertEqual(recipes.checked(proposed(**files)[1])["sep"] in (",", " --tests ", " "), True)
 
 
 if __name__ == "__main__":
