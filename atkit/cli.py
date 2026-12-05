@@ -82,12 +82,12 @@ def listed(rows, days):
     """The sources found, as text: each with its sessions, those AtKit cannot read, and its folder."""
     if not rows:
         return f"AtKit found no agent logs: no Claude Code or Codex sessions, and no events in {shown(sources.inbox())}."
-    table = [("Source", "Sessions", "Cannot read", "Folder")]
-    table += [(name, str(count), str(unread), shown(folder)) for name, folder, count, unread in rows]
-    widths = [max(len(row[column]) for row in table) for column in range(4)]
+    table = [("Source", "How", "Sessions", "Cannot read", "Folder")]
+    table += [(name, how, str(count), str(unread), shown(folder)) for name, folder, count, unread, how in rows]
+    widths = [max(len(row[column]) for row in table) for column in range(5)]
     lines = [f"Logs AtKit finds by itself, sessions changed in the last {'day' if days == 1 else f'{days} days'}", ""]
-    lines += ["  ".join([row[0].ljust(widths[0]), row[1].rjust(widths[1]), row[2].rjust(widths[2]), row[3]]) for row in table]
-    if any(unread for *_, unread in rows):
+    lines += ["  ".join([row[0].ljust(widths[0]), row[1].ljust(widths[1]), row[2].rjust(widths[2]), row[3].rjust(widths[3]), row[4]]) for row in table]
+    if any(unread for _, _, _, unread, _ in rows):
         lines += ["", "Sessions AtKit cannot read are in a version it does not know yet: a newer AtKit may read them."]
     return "\n".join(lines)
 

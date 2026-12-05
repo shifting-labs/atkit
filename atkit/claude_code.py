@@ -156,18 +156,20 @@ def edited(outcome):
     return set(sketches), removed - {None}, sketches
 
 
-def read(folder=None, days=None):
-    """AtKit's events for every session file under a folder, Claude Code's own by default. With `days`, only the
-    sessions changed in the last that many days. ValueError when the folder is not there."""
-    folder = Path(folder) if folder else HOME
-    if not folder.is_dir():
-        raise ValueError(f"{folder} is not a folder")
-    return stream(folder, time.time() - days * 86400 if days else 0)
+def read(*folders, days=None):
+    """AtKit's events for every session file under projects folders, Claude Code's own by default. A session in two
+    folders, such as a backup, is read once: each of its lines counts once. With `days`, only the sessions changed in
+    the last that many days. ValueError when a folder is not there."""
+    folders = [Path(folder) for folder in folders] or [HOME]
+    for folder in folders:
+        if not folder.is_dir():
+            raise ValueError(f"{folder} is not a folder")
+    return stream(folders, time.time() - days * 86400 if days else 0)
 
 
-def stream(folder, since):
+def stream(folders, since):
     sessions = {}
-    for path in sorted(folder.rglob("*.jsonl")):
+    for path in sorted(path for folder in folders for path in folder.rglob("*.jsonl")):
         sessions.setdefault(path.stem, []).append(path)
     for task, paths in sessions.items():
         if max(path.stat().st_mtime for path in paths) >= since:

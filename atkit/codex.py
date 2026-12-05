@@ -30,10 +30,16 @@ def home():
     return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 
 
-def files(folder=None):
-    """The session files under a folder, or under Codex's own sessions and archived sessions."""
-    roots = [Path(folder)] if folder else [home() / "sessions", home() / "archived_sessions"]
-    return sorted(path for root in roots if root.is_dir() for path in root.rglob("*.jsonl"))
+def files(*folders):
+    """The session files in Codex folders, Codex's own by default: in their sessions and archived sessions. A file in
+    two folders, such as a backup, is read once, from its largest copy."""
+    largest = {}
+    for folder in folders or (home(),):
+        for root in (Path(folder) / "sessions", Path(folder) / "archived_sessions"):
+            for path in root.rglob("*.jsonl") if root.is_dir() else ():
+                if path.name not in largest or path.stat().st_size > largest[path.name].stat().st_size:
+                    largest[path.name] = path
+    return sorted(largest.values())
 
 
 def meta(path):
@@ -64,11 +70,11 @@ def known(members):
     return not started
 
 
-def sessions(folder=None, days=None):
+def sessions(*folders, days=None):
     """The sessions, as {session: [(path, what its first line says), ...]}: a session's own file and those of the agents
     it started, which name it. With `days`, only sessions with a file changed in the last that many days."""
     found = defaultdict(list)
-    for path in files(folder):
+    for path in files(*folders):
         first = meta(path)
         if first:
             found[str(first.get("session_id") or first.get("id"))].append((path, first))
@@ -76,18 +82,18 @@ def sessions(folder=None, days=None):
     return {task: members for task, members in found.items() if max(path.stat().st_mtime for path, _ in members) >= since}
 
 
-def read(folder=None, days=None):
-    """AtKit's events for every Codex session under a folder, Codex's own by default, one session at a time. With
+def read(*folders, days=None):
+    """AtKit's events for every Codex session in Codex folders, Codex's own by default, one session at a time. With
     `days`, only the sessions changed in the last that many days. A session in a shape this reader does not know is
     left out; `unknown` counts them."""
-    for task, members in sessions(folder, days).items():
+    for task, members in sessions(*folders, days=days).items():
         if known(members):
             yield from session(task, members)
 
 
-def unknown(folder=None, days=None):
+def unknown(*folders, days=None):
     """How many sessions are in a shape this reader does not know."""
-    return sum(not known(members) for members in sessions(folder, days).values())
+    return sum(not known(members) for members in sessions(*folders, days=days).values())
 
 
 def entries(path, agent):
@@ -238,7 +244,7 @@ def spoken(task, folder=None):
     """What was said in a session, in order, as `claude_code.spoken` gives it. Only the session's own file is read: the
     words in its agents' files are between agents."""
     turns, person = 0, False
-    own = [path for path, first in sessions(folder).get(task, []) if not first.get("parent_thread_id")]
+    own = [path for path, first in sessions(*filter(None, [folder])).get(task, []) if not first.get("parent_thread_id")]
     for path in own:
         for entry, _ in entries(path, False):
             payload = entry["payload"]

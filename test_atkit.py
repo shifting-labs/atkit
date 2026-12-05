@@ -28,6 +28,7 @@ from atkit import claude_code, cli, codex, events, judge, kept, lanes, out, page
 # No test reads this machine's own Codex logs or AtKit's own folder: a test that wants some makes its own.
 os.environ["CODEX_HOME"] = str(Path(__file__).with_name("no codex here"))
 os.environ["ATKIT_HOME"] = str(Path(__file__).with_name("no atkit here"))
+sources.places = lambda: []  # nor searches this machine's folders
 
 START = datetime(2026, 1, 1, tzinfo=timezone.utc)
 EXAMPLES = Path(__file__).parent / "examples" / "events"
@@ -1520,7 +1521,7 @@ class TestCodex(unittest.TestCase):
         return Path(folder.name)
 
     def read(self, **files):
-        return list(codex.read(self.home(**files) / "sessions"))
+        return list(codex.read(self.home(**files)))
 
     WORK = [codex_meta("s1"), codex_line(0, "turn_context", cwd="/no/such/repo", model="model-b"), codex_turn(1), codex_words(1, "u1", "UserMessage", "please fix it"),
             codex_change(2, "f1"), codex_command(4, "c1", "pytest -q", output="1 passed"), codex_words(6, "a1", "AgentMessage", "done, the tests pass"), codex_end(7)]
@@ -1573,17 +1574,17 @@ class TestCodex(unittest.TestCase):
 
     def test_a_file_in_another_shape_is_left_out_and_counted(self):
         home = self.home(s1=self.WORK, s2=[codex_meta("s2"), codex_turn(1), codex_end(5)], s3=[{"type": "something else", "payload": {}}])
-        self.assertEqual({event["task"] for event in codex.read(home / "sessions")}, {"s1"})
-        self.assertEqual(codex.unknown(home / "sessions"), 1)
+        self.assertEqual({event["task"] for event in codex.read(home)}, {"s1"})
+        self.assertEqual(codex.unknown(home), 1)
         # A session with no turns yet is in no other shape.
-        self.assertEqual(codex.unknown(self.home(s4=[codex_meta("s4")]) / "sessions"), 0)
+        self.assertEqual(codex.unknown(self.home(s4=[codex_meta("s4")])), 0)
 
     def test_what_was_said_around_a_turn(self):
         # A review's own prompt between the person's messages is no word of the person's.
         review = [codex_turn(10, trigger="guardian_review"), codex_words(10, "r1", "UserMessage", "review this"), codex_end(12)]
         home = self.home(s1=[*self.WORK, *review, codex_turn(20), codex_words(20, "u2", "UserMessage", "now the docs")])
-        self.assertEqual(codex.said("s1", 1, home / "sessions"), ("please fix it", "done, the tests pass", "now the docs", None))
-        self.assertEqual(codex.said("s9", 1, home / "sessions"), (None, None, None, None))
+        self.assertEqual(codex.said("s1", 1, home), ("please fix it", "done, the tests pass", "now the docs", None))
+        self.assertEqual(codex.said("s9", 1, home), (None, None, None, None))
 
     def test_a_command_line_and_a_change_as_codex_records_them(self):
         self.assertEqual(codex.command(json.dumps(["/bin/zsh", "-lc", "cd /x && pytest -q"])), "cd /x && pytest -q")
@@ -1622,18 +1623,81 @@ class TestSources(unittest.TestCase):
         (self.root / "claude" / "p" / "c1.jsonl").write_text("".join(json.dumps(entry, separators=(",", ":")) + "\n" for entry in TestClaudeCode.WORK))
         self.codex(s1=TestCodex.WORK, s2=[codex_meta("s2"), codex_turn(1)])
         self.app({"kind": "turn_start", "task": "t1", "turn": 1, "at": "2026-01-01T00:00:00Z"})
-        self.assertEqual([(name, count, unread) for name, _, count, unread in sources.found()], [("Claude Code", 1, 0), ("Codex", 2, 1), ("an-app", 1, 0)])
+        self.assertEqual([(name, count, unread) for name, _, count, unread, _ in sources.found()], [("Claude Code", 1, 0), ("Codex", 2, 1), ("an-app", 1, 0)])
         self.assertEqual({event["task"] for event in sources.read()}, {"t1", "c1", "s1"})
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed):
             self.assertEqual(cli.main(["sources", "--days", "100000"]), 0)
-        self.assertRegex(printed.getvalue(), r"Codex\s+2\s+1\s+\S+codex/sessions\n")
+        self.assertRegex(printed.getvalue(), r"Codex\s+known\s+2\s+1\s+\S+codex\n")
         self.assertIn("a newer AtKit may read them", printed.getvalue())
 
     def test_a_session_an_application_already_holds_is_not_read_again(self):
         self.codex(s1=TestCodex.WORK)
         self.app({"kind": "turn_start", "task": "t1", "turn": 1, "at": "2026-01-01T00:00:00Z", "agent_session": "s1"})
         self.assertEqual({event["task"] for event in sources.read()}, {"t1"})
+
+    def claude(self, projects, name):
+        """A Claude Code session in a projects folder, its lines as the agent writes them."""
+        (projects / "p").mkdir(parents=True, exist_ok=True)
+        lines = [{**entry, "sessionId": name, "uuid": f"{name}-{place}"} for place, entry in enumerate(TestClaudeCode.WORK)]
+        (projects / "p" / f"{name}.jsonl").write_text("".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines))
+
+    def search(self, *places):
+        self.addCleanup(setattr, sources, "places", sources.places)
+        sources.places = lambda: list(places)
+
+    def test_agents_folders_are_found_by_their_shape_wherever_an_app_keeps_them(self):
+        apps, home = self.root / "apps", self.root / "home"
+        self.search((apps, sources.DEEP, False), (home, sources.SHALLOW, True))
+        self.claude(apps / "An App" / "claude-home" / "projects", "c1")
+        self.claude(apps / "An App" / "runtime" / "sdk" / "accounts" / "work" / "projects", "c2")
+        self.claude(apps / "Deep" / "a" / "b" / "c" / "d" / "e" / "projects", "c3")  # as deep as AtKit looks
+        self.claude(apps / "Deeper" / "a" / "b" / "c" / "d" / "e" / "f" / "projects", "c4")
+        day = apps / "Other" / "codex-home" / "sessions" / "2026" / "01" / "01"
+        day.mkdir(parents=True)
+        (day / "rollout-s1.jsonl").write_text("".join(json.dumps(line) + "\n" for line in TestCodex.WORK))
+        (apps / "Tool" / "out").mkdir(parents=True)
+        (apps / "Tool" / "out" / "t9.jsonl").write_text(json.dumps({"format": "atkit", "version": events.VERSION}) + "\n"
+                                                         + json.dumps({"kind": "turn_start", "task": "t9", "turn": 1, "at": "2026-01-01T00:00:00Z"}) + "\n")
+        # Folders with the same names whose files are none of these, and a link back up, are passed by.
+        (apps / "Notes" / "projects" / "p").mkdir(parents=True)
+        (apps / "Notes" / "projects" / "p" / "x.jsonl").write_text(json.dumps({"type": "note"}) + "\n")
+        (apps / "Logs" / "sessions").mkdir(parents=True)
+        (apps / "Logs" / "sessions" / "rollout-y.jsonl").write_text(json.dumps({"type": "other"}) + "\n")
+        (apps / "Loop").mkdir()
+        (apps / "Loop" / "back").symlink_to(apps)
+        # In the home folder only hidden folders are looked in, and never AtKit's own.
+        self.claude(home / ".tool" / "projects", "c5")
+        self.claude(home / "visible" / "projects", "c6")
+        self.claude(home / "projects", "c7")  # the place itself is no agent's folder, and the search goes on below it
+        environ = mock.patch.dict(os.environ, {"ATKIT_HOME": str(home / ".atkit")})
+        environ.start()
+        self.addCleanup(environ.stop)
+        (home / ".atkit" / "events" / "an-app").mkdir(parents=True)
+        (home / ".atkit" / "events" / "an-app" / "t1.jsonl").write_text(json.dumps({"format": "atkit", "version": events.VERSION}) + "\n")
+        found = sorted((one.kind, one.how, one.folder.relative_to(self.root).as_posix()) for one in sources.sources())
+        self.assertEqual(found, [("Claude Code", "found", "apps/An App/claude-home/projects"),
+                                 ("Claude Code", "found", "apps/An App/runtime/sdk/accounts/work/projects"),
+                                 ("Claude Code", "found", "apps/Deep/a/b/c/d/e/projects"),
+                                 ("Claude Code", "found", "home/.tool/projects"),
+                                 ("Codex", "found", "apps/Other/codex-home"),
+                                 ("events", "found", "apps/Tool/out"),
+                                 ("events", "inbox", "home/.atkit/events/an-app")])
+        self.assertEqual({event["task"] for event in sources.read()}, {"c1", "c2", "c3", "c5", "s1", "t9"})
+        self.assertEqual(sources.said("c2", 1)[0], "please")
+        self.assertIn("found", cli.listed(sources.found(), 14))
+
+    def test_a_session_in_two_folders_is_read_once(self):
+        backup = self.root / "apps" / "Backup"
+        self.search((self.root / "apps", sources.DEEP, False))
+        self.claude(self.root / "claude", "c1")
+        self.claude(backup / "claude-home" / "projects", "c1")
+        self.codex(s1=TestCodex.WORK)
+        copy = backup / "codex-home" / "sessions" / "2026" / "01" / "01"
+        copy.mkdir(parents=True)
+        shutil.copy(self.root / "codex" / "sessions" / "2026" / "01" / "01" / "rollout-s1.jsonl", copy)
+        self.assertEqual([one.how for one in sources.sources()], ["known", "known", "found", "found"])
+        self.assertEqual(list(sources.read()), [*claude_code.read(self.root / "claude"), *codex.read(self.root / "codex")])
 
     def test_words_come_from_the_log_that_holds_the_session(self):
         self.codex(s1=[*TestCodex.WORK, codex_turn(20), codex_words(20, "u2", "UserMessage", "now the docs")])
@@ -1823,13 +1887,13 @@ class TestJudge(unittest.TestCase):
         # Codex: the person's messages only, not what a review turn started with.
         review = [codex_turn(10, trigger="guardian_review"), codex_words(10, "r1", "UserMessage", "review this"), codex_end(12)]
         home = TestCodex.home(self, s1=[*TestCodex.WORK, *review, codex_turn(20), codex_words(20, "u2", "UserMessage", long)])
-        self.assertEqual(codex.later("s1", 1, folder=home / "sessions"), ("please fix it", [long]))
-        self.assertEqual(codex.later("s1", 1, until=1, folder=home / "sessions"), ("please fix it", []))
+        self.assertEqual(codex.later("s1", 1, folder=home), ("please fix it", [long]))
+        self.assertEqual(codex.later("s1", 1, until=1, folder=home), ("please fix it", []))
 
     def test_each_reader_names_its_agent_s_maker(self):
         first = next(event for event in claude_code.read(TestClaudeCode.sessions(self, s1=TestClaudeCode.WORK)) if event["kind"] == "turn_start")
         self.assertEqual(first["provider"], "anthropic")
-        first = next(event for event in codex.read(TestCodex.home(self, s1=TestCodex.WORK) / "sessions") if event["kind"] == "turn_start")
+        first = next(event for event in codex.read(TestCodex.home(self, s1=TestCodex.WORK)) if event["kind"] == "turn_start")
         self.assertEqual(first["provider"], "openai")
 
     def test_the_report_judges_only_when_asked(self):
