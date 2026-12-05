@@ -24,7 +24,7 @@ import urllib.error
 import urllib.request
 
 import atkit
-from atkit import claude_code, cli, codex, events, judge, kept, lanes, out, page, recipes, sources, stages, tasks, writer
+from atkit import claude_code, cli, codex, events, judge, kept, lanes, out, page, recipes, runs, sources, stages, tasks, writer
 
 # No test reads this machine's own Codex logs or AtKit's own folder: a test that wants some makes its own.
 os.environ["CODEX_HOME"] = str(Path(__file__).with_name("no codex here"))
@@ -2469,7 +2469,9 @@ print(open(os.environ["ATKIT_TEST_PULLS"]).read(), end="")
 """
 
 
-class TestTasks(unittest.TestCase):
+class Made:
+    """A made-up repository with merged pull requests, and a stand-in gh that lists them."""
+
     RECIPE = {"prepare": "echo {modules} > prepared.txt", "test": f"{shlex.quote(sys.executable)} run_tests.py {{tests}}", "reports": "reports/TEST-*.xml",
               "build_file": "run_tests.py", "name": "path", "sep": " ", "env": {"ATKIT_TEST_COPY": "{workspace}"}}
 
@@ -2528,6 +2530,11 @@ class TestTasks(unittest.TestCase):
                 "files": {"totalCount": total or len(files), "nodes": [{"path": path} for path in files]},
                 "closingIssuesReferences": {"nodes": [{"number": number + 100, "title": f"Issue {number}", "body": "It is broken"}] if issues else []}}
 
+    def tasks(self):
+        return {one["id"]: one for one in tasks.made("owner/name", self.repo, "2026-09-01", gh=str(self.gh))[0]}
+
+
+class TestTasks(Made, unittest.TestCase):
     def test_a_file_is_a_test_by_its_folder_or_its_name(self):
         for path in ("core/src/test/java/io/x/TestA.java", "tests/conftest.py", "pkg/test_a.py", "pkg/a_test.go", "web/a.test.ts", "web/__tests__/a.js"):
             self.assertTrue(tasks.is_test(path), path)
@@ -2557,7 +2564,7 @@ class TestTasks(unittest.TestCase):
         self.assertEqual(((twin / "app.py").read_text(), (twin / ".atkit" / "cache").read_text()), ((copy / "app.py").read_text(), "built"))
 
     def test_a_task_is_kept_only_where_its_tests_fail_before_its_fix_and_pass_after(self):
-        found = {one["id"]: one for one in tasks.made("owner/name", self.repo, "2026-09-01", gh=str(self.gh))[0]}
+        found = self.tasks()
         checked = {}
         for name, task in found.items():
             log = self.root / f"{name}.log"
@@ -2648,6 +2655,170 @@ class TestTasks(unittest.TestCase):
                 recipes.checked(unknown)
         for files in ({"pom.xml": ""}, {"build.gradle": ""}, {"setup.py": ""}, {"package.json": '{"dependencies": {"jest": "1"}}'}):
             self.assertEqual(recipes.checked(proposed(**files)[1])["sep"] in (",", " --tests ", " "), True)
+
+
+# A stand-in for an agent's command line: it records how it was run, fixes the made-up repository, adds a test and
+# prints events as Codex does. Asked to, it hangs, with a child of its own. As `codex sandbox` it writes a probe's answer.
+AGENT = """#!{python}
+import json, os, subprocess, sys, time
+if sys.argv[1:2] == ["sandbox"]:
+    open(os.environ["ATKIT_TEST_RECORD"], "a").write(json.dumps({{"argv": sys.argv, "cwd": os.getcwd()}}) + "\\n")
+    if os.environ.get("ATKIT_TEST_PROBE"):
+        open("atkit-probe.txt", "w").write(os.environ["ATKIT_TEST_PROBE"])
+    sys.exit(0)
+brief = sys.stdin.read()
+open(os.environ["ATKIT_TEST_RECORD"], "a").write(json.dumps({{"argv": sys.argv, "cwd": os.getcwd(), "brief": brief, "copy": os.environ.get("ATKIT_TEST_COPY"),
+                                                             "session": os.environ.get("CLAUDECODE"), "memory": os.environ.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY")}}) + "\\n")
+if os.environ.get("ATKIT_TEST_PROBE"):
+    open("atkit-probe.txt", "w").write(os.environ["ATKIT_TEST_PROBE"])
+    sys.exit(0)
+print(os.environ.get("ATKIT_TEST_SAY", ""))
+if os.environ.get("ATKIT_TEST_MODE") == "hang":
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    open(os.environ["ATKIT_TEST_CHILD"], "w").write(str(child.pid))
+    time.sleep(60)
+open("app.py", "w").write("def add(a, b):\\n    return a + b\\n")
+open("tests/test_fix.py", "w").write("from app import add\\n\\ndef test_fix():\\n    assert add(2, 2) == 4\\n")
+print("Reading the issue")
+for item in ("command_execution", "file_change", "agent_message"):
+    print(json.dumps({{"type": "item.completed", "item": {{"type": item}}}}))
+print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 100, "cached_input_tokens": 60, "output_tokens": 7}}}}))
+"""
+
+
+class TestRuns(Made, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        (self.root / "bin").mkdir()
+        for name in ("codex", "claude"):
+            (self.root / "bin" / name).write_text(AGENT.format(python=sys.executable))
+            (self.root / "bin" / name).chmod(0o755)
+        self.agent = self.root / "bin" / "codex"
+        self.task = self.tasks()["7"]
+        self.prepared = tasks.ready(self.task, self.repo, self.RECIPE, self.root / "work" / "7" / "start", self.root / "7.log")
+        environ = mock.patch.dict(os.environ, {"ATKIT_TEST_RECORD": str(self.root / "agent.jsonl"), "ATKIT_TEST_CHILD": str(self.root / "child"), "CLAUDECODE": "1"})
+        environ.start()
+        self.addCleanup(environ.stop)
+
+    def calls(self):
+        return [json.loads(line) for line in (self.root / "agent.jsonl").read_text().splitlines()]
+
+    def test_the_brief_is_the_issue_and_the_same_line_for_every_agent(self):
+        self.assertEqual(runs.brief(self.task), "# Issue 7\n\nIt is broken\n\n" + runs.LINE + "\n")
+        two = {**self.task, "issues": [{"number": 1, "title": "One", "body": None}, {"number": 2, "title": "Two", "body": " words \n"}]}
+        self.assertEqual(runs.brief(two), "# One\n\n# Two\n\nwords\n\n" + runs.LINE + "\n")
+        self.assertIn("add tests that show it is fixed", runs.LINE)
+
+    def test_an_agent_works_in_a_copy_of_its_own_and_its_change_tokens_and_calls_are_kept(self):
+        kept = self.root / "runs" / "7" / "codex"
+        made = runs.run([str(self.agent)], runs.codex_usage, self.task, self.prepared, self.root / "work" / "7" / "codex-1", kept, self.RECIPE, env=runs.CLAUDE_ENV,
+                        source=self.repo)
+        self.assertEqual({key: made[key] for key in ("stopped", "exit", "input", "cached", "output", "turns", "calls", "files", "source_named")},
+                         {"stopped": False, "exit": 0, "input": 100, "cached": 60, "output": 7, "turns": None, "calls": 2, "files": 2, "source_named": False})
+        self.assertLess(made["seconds"], 30)
+        (call,) = self.calls()
+        self.assertEqual((call["session"], call["memory"]), (None, "1"))  # it joins no agent session that started AtKit
+        self.assertEqual((call["brief"], call["cwd"], call["copy"]), (runs.brief(self.task), str((self.root / "work" / "7" / "codex-1").resolve()), str(self.root / "work" / "7" / "codex-1")))
+        change = (self.root / "runs" / "7" / "codex.diff").read_text()
+        self.assertIn("+    return a + b", change)
+        self.assertIn("+++ b/tests/test_fix.py", change)
+        self.assertIn("Reading the issue", (self.root / "runs" / "7" / "codex.jsonl").read_text())
+        self.assertEqual(self.git("log", "--all", "--format=%H", folder=self.prepared).split()[0], self.task["start"])  # the prepared copy is as it was
+        self.assertEqual((self.prepared / "app.py").read_text(), "def add(a, b):\n    return a - b\n")
+        # An agent that names the repository the task came from, which holds the answer, is marked.
+        with mock.patch.dict(os.environ, {"ATKIT_TEST_SAY": f"cat {self.repo.resolve()}/app.py"}):
+            again = runs.run([str(self.agent)], runs.codex_usage, self.task, self.prepared, self.root / "work" / "7" / "codex-3", kept, self.RECIPE, source=self.repo)
+        self.assertTrue(again["source_named"])
+
+    def test_a_run_is_stopped_at_its_time_limit_with_all_it_started(self):
+        with mock.patch.dict(os.environ, {"ATKIT_TEST_MODE": "hang"}):
+            started = time.monotonic()
+            made = runs.run([str(self.agent)], runs.codex_usage, self.task, self.prepared, self.root / "work" / "7" / "codex-2", self.root / "runs" / "7" / "codex", self.RECIPE, limit=2)
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual((made["stopped"], made["exit"], made["files"], made["input"]), (True, None, 0, 0))
+        child = int((self.root / "child").read_text())
+        for _ in range(50):
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("the agent's child is still running")
+
+    def test_codex_runs_sandboxed_offline_with_no_session_and_none_of_the_persons_settings(self):
+        with mock.patch.dict(os.environ, {"PATH": str(self.root / "bin")}):
+            argv = runs.codex(model="model-c")
+        self.assertEqual(argv[:2], [str(self.agent), "exec"])
+        for flag in ("--json", "--ephemeral", "--ignore-user-config", "--ignore-rules"):
+            self.assertIn(flag, argv)
+        settings = [argv[at + 1] for at, part in enumerate(argv) if part == "-c"]
+        self.assertEqual(argv[argv.index("--sandbox") + 1], "workspace-write")
+        for setting in ('approval_policy="never"', "sandbox_workspace_write.network_access=false", 'web_search="disabled"', "features.browser_use=false",
+                        "features.computer_use=false", "features.apps=false"):
+            self.assertIn(setting, settings)
+        self.assertEqual(argv[-3:], ["--model", "model-c", "-"])
+        with mock.patch.dict(os.environ, {"PATH": str(self.root / "nothing")}):
+            self.assertIsNone(runs.codex())
+
+    def test_claude_code_runs_sandboxed_offline_with_no_session_and_none_of_the_persons_settings(self):
+        with mock.patch.dict(os.environ, {"PATH": str(self.root / "bin")}):
+            argv = runs.claude_code(model="model-a")
+        with mock.patch.dict(os.environ, {"PATH": str(self.root / "nothing")}):
+            self.assertIsNone(runs.claude_code())
+        self.assertEqual(argv[:2], [str(self.root / "bin" / "claude"), "-p"])
+        for flag in ("--verbose", "--no-session-persistence", "--strict-mcp-config"):
+            self.assertIn(flag, argv)
+        given = {flag: argv[argv.index(flag) + 1] for flag in ("--output-format", "--setting-sources", "--permission-mode", "--permission-prompts", "--tools", "--allowedTools",
+                                                                "--disallowedTools", "--model")}
+        self.assertEqual(given, {"--output-format": "stream-json", "--setting-sources": "project", "--permission-mode": "acceptEdits", "--permission-prompts": "none",
+                                 "--tools": "Task,Bash,Read,Edit,Write,NotebookEdit,Monitor,TaskStop", "--allowedTools": "Bash",
+                                 "--disallowedTools": "WebSearch,WebFetch,mcp__*", "--model": "model-a"})
+        settings = json.loads(argv[argv.index("--settings") + 1])
+        self.assertEqual(settings["sandbox"], {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False, "failIfUnavailable": True})
+        self.assertEqual(settings["claudeMdExcludes"], [str(Path.home() / ".claude" / "CLAUDE.md")])
+        self.assertEqual(runs.CLAUDE_ENV, {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"})
+
+    def test_claude_codes_tokens_turns_and_calls_come_from_its_events(self):
+        used = [{"type": "system", "subtype": "init"},
+                {"type": "assistant", "message": {"id": "m1", "content": [{"type": "text", "text": "x"}, {"type": "tool_use", "id": "t1"}]}},
+                {"type": "assistant", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "t1"}, {"type": "tool_use", "id": "t2"}]}},
+                {"type": "assistant", "message": "not a message"},
+                {"type": "result", "num_turns": 3, "usage": {"input_tokens": 10, "cache_read_input_tokens": 50, "cache_creation_input_tokens": 5, "output_tokens": 9}}]
+        self.assertEqual(runs.claude_usage(used), {"input": 65, "cached": 50, "output": 9, "turns": 3, "calls": 2})
+        self.assertEqual(runs.claude_usage([]), {"input": 0, "cached": 0, "output": 0, "turns": None, "calls": 0})
+
+    def test_a_run_leaves_out_what_an_agent_session_that_started_atkit_set(self):
+        environ = {"PATH": "/bin", "CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s", "CLAUDE_CODE_MESSAGING_SOCKET": "/s", "CLAUDE_AGENT_SDK_VERSION": "1",
+                   "CLAUDE_PID": "2", "MCP_CONNECTION_NONBLOCKING": "1", "CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_OAUTH_TOKEN": "t", "CLAUDE_CONFIG_DIR": "/c",
+                   "ANTHROPIC_BASE_URL": "u", "CODEX_HOME": "/x"}
+        self.assertEqual(runs.outside(environ), {"PATH": "/bin", "CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_OAUTH_TOKEN": "t", "CLAUDE_CONFIG_DIR": "/c",
+                                                 "ANTHROPIC_BASE_URL": "u", "CODEX_HOME": "/x"})
+
+    def test_claude_codes_network_check_asks_it_to_run_the_probe_as_a_run_has_it(self):
+        folder = self.root / "probe"
+        folder.mkdir()
+        with mock.patch.dict(os.environ, {"PATH": str(self.root / "bin") + os.pathsep + os.environ["PATH"]}):
+            for answer, found in (("blocked", "blocked"), ("reached", "reached"), ("", None)):
+                with mock.patch.dict(os.environ, {"ATKIT_TEST_PROBE": answer}):
+                    self.assertEqual(runs.claude_probe(folder, model="model-a"), found)
+                self.assertFalse((folder / "atkit-probe.txt").exists())
+        call = self.calls()[0]
+        self.assertEqual((call["argv"][1:], call["session"], call["memory"]), (runs.claude_code("model-a")[1:], None, "1"))
+        self.assertIn(shlex.quote(runs.PROBE), call["brief"])
+
+    def test_the_network_check_runs_a_command_in_codexs_sandbox_as_a_run_has_it(self):
+        folder = self.root / "probe"
+        folder.mkdir()
+        with mock.patch.dict(os.environ, {"PATH": str(self.root / "bin") + os.pathsep + os.environ["PATH"]}):
+            for answer, found in (("blocked", "blocked"), ("reached", "reached"), ("", None), ("other", None)):
+                with mock.patch.dict(os.environ, {"ATKIT_TEST_PROBE": answer}):
+                    self.assertEqual(runs.codex_probe(folder), found)
+                self.assertFalse((folder / "atkit-probe.txt").exists())
+        argv = self.calls()[0]["argv"]
+        self.assertEqual(argv[1], "sandbox")
+        self.assertIn("sandbox_workspace_write.network_access=false", argv)
+        self.assertEqual(argv[argv.index("--") + 1:argv.index("--") + 3], [sys.executable, "-c"])
 
 
 if __name__ == "__main__":
