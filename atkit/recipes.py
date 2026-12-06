@@ -152,7 +152,10 @@ def propose(folder):
         # nothing over what the person built themselves.
         mvn, local = "./mvnw" if has("mvnw") else "mvn", "-Dmaven.repo.local={workspace}/.atkit/m2 -Dmaven.repo.local.tail=$HOME/.m2/repository"
         return "Maven", {"prepare": f"{mvn} -B -ntp {local} install -DskipTests -pl {{modules}} -am",
-                         "test": f"{mvn} -B -ntp test -pl {{module}} -am -Dtest={{tests}} -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false",
+                         # The modules the tested one needs are installed first and not tested with it, since a build
+                         # may call a module that runs no test a failure, and no setting on the command line overrides that.
+                         "test": f"{mvn} -B -ntp install -DskipTests -pl {{module}} -am && "
+                                 f"{mvn} -B -ntp test -pl {{module}} -Dtest={{tests}} -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false",
                          "reports": "{module}/target/surefire-reports/TEST-*.xml", "build_file": "pom.xml", "name": "class", "sep": ",",
                          "env": {"MAVEN_ARGS": f"-o {local}", "JDK_JAVA_OPTIONS": JAVA_TMP}}
     if has("build.gradle.kts", "build.gradle", "settings.gradle.kts", "settings.gradle"):
