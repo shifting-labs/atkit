@@ -22,6 +22,7 @@ SINCE, LIMIT, RUNS, TASKS = "2026-09-01", 45, 1, 10  # merged since, minutes for
 # For each agent: its command line, how its tokens are read, what its environment adds, and its network check.
 AGENTS = {"Claude Code": (runs.claude_code, runs.claude_usage, runs.CLAUDE_ENV, runs.claude_probe), "Codex": (runs.codex, runs.codex_usage, {}, runs.codex_probe)}
 BUSY = 0.5  # the share of the machine's processors in use above which a run waits
+SLEPT = 60  # the seconds the wall clock may run ahead of the steady one before the machine counts as having slept
 
 
 def say(words):
@@ -133,6 +134,18 @@ def free(tell, wait=60):
         time.sleep(wait)
 
 
+def awake(work, tell, said):
+    """Do a piece of work again until the machine stays awake all through it, saying `said` each time it slept. The
+    tests and agents that wait on a server across a sleep time out, so what they give then is no result. A sleep stops
+    the steady clock and not the wall clock."""
+    while True:
+        wall, steady = time.time(), time.monotonic()
+        done = work()
+        if time.time() - wall - (time.monotonic() - steady) < SLEPT:
+            return done
+        tell(said)
+
+
 def checked_network(agent, model, place, tell):
     """Prove that an agent's commands cannot reach the network, as a run has them, or raise ValueError."""
     probe = place / "probe"
@@ -170,19 +183,24 @@ def go(name, agents_too, tell=say):
             free(tell)  # a large repository's build is heavy work too
             tell(f"Task {task['id']}: building it at its starting point.")
             try:
-                prepared = tasks.ready(task, repo, recipe, here / "start", log)
+                def built():
+                    shutil.rmtree(here / "start", ignore_errors=True)
+                    return tasks.ready(task, repo, recipe, here / "start", log)
+                prepared = awake(built, tell, f"Task {task['id']}: the machine slept while it was built, so it is built again.")
                 if not prepared:
                     task["check"] = {"left_out": "it does not build at its starting point"}
                 elif "check" not in task:
                     tell(f"Task {task['id']}: checking that its tests fail before its fix and pass after.")
-                    task["check"] = tasks.check(task, repo, recipe, prepared, here / "check", log)
+                    task["check"] = awake(lambda: tasks.check(task, repo, recipe, prepared, here / "check", log), tell,
+                                          f"Task {task['id']}: the machine slept during its check, so it is checked again.")
                 if task["check"].get("left_out"):
                     tell(f"Task {task['id']} is left out: {task['check']['left_out']}.")
                     continue
                 if "baseline" not in task:
                     tell(f"Task {task['id']}: running the existing tests at its starting point.")
                     task["existing"] = scoring.existing(prepared, recipe, task["files"])
-                    task["baseline"] = scoring.baseline(recipe, prepared, here / "baseline", task["existing"], log)
+                    task["baseline"] = awake(lambda: scoring.baseline(recipe, prepared, here / "baseline", task["existing"], log), tell,
+                                             f"Task {task['id']}: the machine slept while its existing tests ran, so they run again.")
                 passed += 1
                 if agents_too:
                     for one in settings["agents"]:
@@ -207,12 +225,15 @@ def attempt(name, settings, task, prepared, one, run, here, log, tell):
     free(tell)
     tell(f"Task {task['id']}: {one['agent']}, run {run}, for up to {settings['limit']} minutes.")
     copy = here / f"{slug(one['agent'])}-{run}" / settings["github"].split("/")[1]
-    copy.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        measured = runs.run(argv, usage, task, prepared, copy, saved.with_suffix(""), settings["recipe"], settings["limit"] * 60, env, settings["repository"])
-        scored = scoring.score(task, settings["recipe"], copy, settings["repository"], task["existing"], task["baseline"], log)
-    finally:
-        shutil.rmtree(copy.parent, ignore_errors=True)
+
+    def once():
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            measured = runs.run(argv, usage, task, prepared, copy, saved.with_suffix(""), settings["recipe"], settings["limit"] * 60, env, settings["repository"])
+            return measured, scoring.score(task, settings["recipe"], copy, settings["repository"], task["existing"], task["baseline"], log)
+        finally:
+            shutil.rmtree(copy.parent, ignore_errors=True)
+    measured, scored = awake(once, tell, f"Task {task['id']}: the machine slept during {one['agent']}'s run or its scoring, so it runs again.")
     out.replace(saved, {"task": task["id"], "agent": one["agent"], "model": one["model"], "run": run, "limit": settings["limit"], **measured, "score": scored})
     tell(f"Task {task['id']}: {one['agent']} {'solved it' if scored['solved'] else 'did not solve it'}.")
 

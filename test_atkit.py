@@ -3016,6 +3016,7 @@ class TestExperiments(Made, unittest.TestCase):
         text = cli.compared(made)
         self.assertIn("Claude Code  model-a", text)
         self.assertIn("100%", text)
+        self.assertIn(" 1234568 ", cli.compared({**made, "agents": [{**claude_row, "input": 1234567.5}]}))  # the middle of two runs, whole
 
     def test_no_run_starts_where_an_agents_commands_reach_the_network_or_another_experiment_runs(self):
         self.made(tasks=1)
@@ -3042,6 +3043,12 @@ class TestExperiments(Made, unittest.TestCase):
             self.assertAlmostEqual(experiments.busy(), 0.50125)
         with mock.patch.object(subprocess, "run", side_effect=OSError):
             self.assertEqual(experiments.busy(), 0.0)
+
+    def test_work_the_machine_slept_through_is_done_again(self):
+        tries = []
+        with mock.patch.object(time, "time", side_effect=[0, 100, 100, 101]):  # the wall clock runs ahead in the first try only
+            self.assertEqual(experiments.awake(lambda: tries.append(1) or len(tries), self.told.append, "Slept."), 2)
+        self.assertEqual(self.told, ["Slept."])
 
     def test_the_command_makes_an_experiment_and_says_what_is_wrong(self):
         with contextlib.redirect_stderr(io.StringIO()) as said:

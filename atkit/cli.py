@@ -108,7 +108,7 @@ def compared(made):
         rows.append((one["agent"], one["model"] or "its default", str(one["runs"]), "" if share["value"] is None else f"{share['value']:.0f}%",
                      "" if share["low"] is None else f"{share['low']:.0f} to {share['high']:.0f}", *(str(one[key]) for key in (
                          "not_built", "regressed", "removed_tests", "stopped", "own_tests", "own_catch", "own_accept")),
-                     *("" if one[key] is None else f"{one[key]:g}" for key in ("minutes", "input", "output", "turns", "calls"))))
+                     *("" if one[key] is None else f"{one[key]:g}" if key == "minutes" else str(round(one[key])) for key in ("minutes", "input", "output", "turns", "calls"))))
     widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]))]
     lines += ["  ".join([row[0].ljust(widths[0]), row[1].ljust(widths[1])] + [cell.rjust(width) for cell, width in zip(row[2:], widths[2:])]) for row in rows]
     lines += ["", "Minutes, tokens, turns and calls are the middle run's. Own tests are the runs that added tests; of those, the runs whose new tests "
