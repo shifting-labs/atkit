@@ -108,6 +108,8 @@ The range is drawn by task. Fewer than three tasks give no range.
 - The agent can read this machine's other files. Its sandbox cuts the network, not reads.
   A run whose output names the clone the task came from is marked in its saved record.
 - Checking the network costs tokens: Claude Code asks its model once.
+- Neither agent's sandbox lets a command open a port on this machine, so an agent cannot run the tests that start a
+  local server. AtKit's scoring runs them outside the sandbox.
 - In a large module, the existing tests can take hours for each run.
 - Tests are read only from JUnit XML.
 - An agent's own tests are found by their file names and folders.
