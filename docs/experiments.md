@@ -1,0 +1,113 @@
+# Compare agents on your merged pull requests
+
+An experiment gives coding agents work your repository has already finished. Each task is a pull request that was
+merged and that names the issue it fixed. The agent starts where that pull request started, reads only the issue,
+and works without the network. AtKit then runs the pull request's own tests on what the agent wrote.
+
+## Run an experiment
+
+```sh
+atkit experiment new demo --repo /path/to/clone    # read the merged pull requests, propose a recipe
+atkit experiment check demo                        # find the tasks that can be tested, with no agent
+atkit experiment run demo                          # run every agent on those tasks and score them
+atkit experiment results demo                      # the table of results
+```
+
+`new` takes these options:
+
+| Option | What it sets | Default |
+| --- | --- | --- |
+| `--github owner/name` | the GitHub repository the clone came from | the clone's `upstream`, else `origin` |
+| `--since DAY` | the pull requests merged on this day or after it | 2026-09-01 |
+| `--limit MINUTES` | the time each run has | 45 |
+| `--runs N` | the runs of each agent on each task | 1 |
+| `--tasks N` | the tasks to run, the newest that pass the check | 10 |
+| `--agent AGENT[=MODEL]` | an agent to run, and its model; give it once for each agent | every agent installed |
+
+AtKit runs Claude Code and Codex. It needs `gh` signed in to GitHub, which it uses once, in `new`, and the build tools
+your repository uses. An experiment is kept in `~/.atkit/experiments/NAME`, or under `ATKIT_HOME` when that is set.
+Its results are saved as soon as they are made, so a stopped experiment goes on where it stopped when it runs again.
+One experiment runs at a time, and it waits for the machine to be free before it builds each task.
+
+## Tasks
+
+`new` reads the pull requests merged since `--since`, newest first. It leaves out a pull request that:
+
+- names no issue, since the issue is all the agent reads;
+- changes no test, or changes only tests;
+- changes more than 100 files;
+- was merged after the clone was last fetched;
+- landed in a way AtKit cannot follow, where the files it finds between the start and the merge are not the files
+  GitHub lists.
+
+The start is the commit before the pull request's own commits. Then the check builds the task and runs the pull
+request's tests twice: at the start, with those tests copied in, and at the merge. A test that fails at the start
+and passes at the merge **proves** the fix. A test that passes at both **holds**. A task is left out when its tests do
+not build at the start or at the merge, or when none of them proves the fix.
+
+## The recipe
+
+`new` proposes a recipe for Maven, Gradle, pytest or npm, and saves it in the experiment's `experiment.json`. Change
+it there where it is wrong.
+
+| Field | What it holds |
+| --- | --- |
+| `prepare` | the command that builds the task once, with the network and this machine's own settings |
+| `test` | the command that runs tests, with no network |
+| `reports` | where the test results are written, as JUnit XML |
+| `build_file` | the file that marks a module, such as `pom.xml` |
+| `name` | how a test is named in `{tests}`: `class`, or `path` from its module |
+| `sep` | what joins the names in `{tests}` |
+| `env` | settings for the tests and the agent; `$NAME` reads this machine's own |
+
+Commands may use `{workspace}`, `{module}`, `{modules}` and `{tests}`. Each copy keeps its own downloads, build output
+and temporary files in its `.atkit` folder, and reads your own package caches without writing to them.
+
+For example, where your repository needs a Java other than the one this machine uses, set `JAVA_HOME` in `env` and put
+`JAVA_HOME=/path/to/java` before the `prepare` command.
+
+## A run
+
+- **The copy:** a new repository with the history up to the start, and no remote.
+- **The brief:** the issue's title and text, and one line: fix the issue, add tests that show it is fixed, and the
+  network is not available.
+- **The sandbox:** each agent runs in its own sandbox, where its commands cannot reach the network. Its web tools are
+  off. Before the first run, AtKit checks that a command run by each agent cannot reach GitHub, and stops if one can.
+- **The limit:** a run stops at its time limit. AtKit records its minutes, tokens, turns and tool calls.
+
+## Scoring
+
+AtKit copies the pull request's tests onto the agent's change and runs them. A run **solved** the task when every test
+that proves or holds passes, and no existing test that passed at the start fails. The existing tests are all the tests
+in the modules the pull request changed. AtKit also counts the runs that deleted a test file.
+
+The agent's own new tests are run twice more: at the start, where they should fail, since the bug is still there,
+and with the real fix, where they should pass. Those two counts say whether its tests catch the bug and accept the real
+fix.
+
+## Results
+
+`results` prints one row for each agent, and saves it as `results.json` too.
+
+| Column | What it counts |
+| --- | --- |
+| Solved, Range | the share of runs that solved their task, and the range it could lie in had other tasks come |
+| Not built | runs whose change did not build |
+| Regressed | runs that broke an existing test |
+| Removed tests | runs that deleted a test file |
+| Stopped | runs the time limit stopped |
+| Own tests | runs that added tests |
+| Catch the bug | of those, runs whose new tests fail at the start |
+| Accept the fix | of those, runs whose new tests all pass with the real fix |
+| Minutes, tokens, turns, calls | the middle run's |
+
+The range is drawn by task. Fewer than three tasks give no range.
+
+## Known limits
+
+- The agent can read this machine's other files. Its sandbox cuts the network, not reads.
+  A run whose output names the clone the task came from is marked in its saved record.
+- Checking the network costs tokens: Claude Code asks its model once.
+- In a large module, the existing tests can take hours for each run.
+- Tests are read only from JUnit XML.
+- An agent's own tests are found by their file names and folders.

@@ -2,7 +2,8 @@
 folder it reads the agent's own session logs, so the first report needs no setup. Where the events name the stages
 of the work, the report also says which work is moving and which is stuck, and where they name none it works the
 stages out from the repository. `--out` saves the same report as JSON files, for a host that draws its own pages. `atkit ui` opens AtKit's page on this
-machine, where a person checks those labels against their own."""
+machine, where a person checks those labels against their own. `atkit experiment` gives agents a repository's merged pull
+requests to fix again, and scores each run with the pull request's own tests."""
 
 import argparse
 from collections import Counter

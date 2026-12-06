@@ -8,7 +8,7 @@ other people's code. AtKit tests them on your own work, in three parts:
 | Part | It answers | Status |
 | --- | --- | --- |
 | **Measure** | Was the agents' work kept? Is it moving or stuck? Where do time and money go? | First version |
-| **Improve** | Did a new model, prompt or tool help? Which setup is best on your own cases? | Planned |
+| **Improve** | Did a new model, prompt or tool help? Which setup is best on your own cases? | First version |
 | **Guard** | What would a permission rule let through? Which setup made each change? | Planned |
 
 **[Read the paper](https://github.com/shifting-labs/atkit/blob/main/docs/paper.md)** for the whole design and how it
@@ -33,6 +33,16 @@ The first version of Measure reads your agents' work and your Git history, and r
 It all runs on your machine. Time and cost for each kept result, and a list of what needs attention, are planned. The
 labels have not been checked against people's own judgement yet, so use them as a guide and not as proof.
 
+The first version of Improve compares agents on your repository's merged pull requests. Each agent starts where a pull
+request started, reads the issue it fixed, and works without the network. The pull request's own tests then say
+whether the agent fixed it:
+
+```sh
+atkit experiment new NAME --repo /path/to/clone
+atkit experiment run NAME
+atkit experiment results NAME
+```
+
 ## Try it
 
 AtKit needs Python 3.11 or newer, and Git. Its tests run on Linux and macOS, and have not run on Windows.
@@ -54,6 +64,7 @@ Install `agent-test-kit` and not `atkit`, which is another project on PyPI. For 
 ## Guides
 
 - [How Measure works](https://github.com/shifting-labs/atkit/blob/main/docs/measure.md)
+- [Compare agents on your merged pull requests](https://github.com/shifting-labs/atkit/blob/main/docs/experiments.md)
 - [Add AtKit to your agent service](https://github.com/shifting-labs/atkit/blob/main/docs/integrate.md), with the
   event format
 
