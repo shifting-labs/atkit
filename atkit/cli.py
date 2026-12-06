@@ -8,6 +8,7 @@ import argparse
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import signal
 import sys
 
 from atkit import events, experiments, judge, kept, lanes, out, page, sources, stages, tally
@@ -173,6 +174,8 @@ def main(argv=None):
             elif args.action == "results":
                 print(compared(experiments.results(args.name)))
             else:
+                # A stopped experiment stops what it started too: its builds and agents end with it.
+                signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
                 experiments.go(args.name, args.action == "run")
         except (ValueError, OSError) as wrong:
             parser.error(str(wrong))
