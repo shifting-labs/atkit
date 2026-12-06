@@ -45,7 +45,8 @@ a Mac sleeps when its lid is closed.
 The start is the commit before the pull request's own commits. Then the check builds the task and runs the pull
 request's tests twice: at the start, with those tests copied in, and at the merge. A test that fails at the start
 and passes at the merge **proves** the fix. A test that passes at both **holds**. A task is left out when its tests do
-not build at the start or at the merge, or when none of them proves the fix.
+not build at the start or at the merge, when none of them runs, or when none of them proves the fix. A test file that
+holds an abstract class runs through the classes below it in its module.
 
 ## The recipe
 
@@ -115,3 +116,4 @@ The range is drawn by task. Fewer than three tasks give no range.
 - In a large module, the existing tests can take hours for each run.
 - Tests are read only from JUnit XML.
 - An agent's own tests are found by their file names and folders.
+- The classes below an abstract test class are found through Java's `extends`, in its own module only.

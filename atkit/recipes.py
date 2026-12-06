@@ -116,16 +116,56 @@ def prepare(recipe, workspace, files, log, limit=LIMIT):
     return shell(filled(recipe["prepare"], workspace, modules=recipe["sep"].join(map(shlex.quote, modules))), workspace, os.environ, log, limit) == 0
 
 
+def abstract(name, text):
+    return re.search(rf"\babstract\s+class\s+{name}\b", text)
+
+
+def classes(workspace, folder, paths):
+    """The test classes to name for these files of a module: each file's own class, and in place of an abstract one, the
+    classes below it in the module that are not abstract, since a runner runs no abstract class by its name.
+    ponytail: Java's `extends` alone; Kotlin's `: Base()`, tests in interfaces, and classes in other modules are not
+    followed."""
+    stems = [PurePosixPath(path).stem for path in paths]
+    if not any(abstract(PurePosixPath(path).stem, (workspace / path).read_text(errors="replace")) for path in paths):
+        return stems
+    below, closed = {}, set()
+    for path in (workspace / folder).rglob("*.java"):
+        text = path.read_text(errors="replace")
+        parent = re.search(rf"\bclass\s+{path.stem}\b[^{{]*?\bextends\s+([\w.]+)", text)
+        if parent:
+            below.setdefault(parent[1].rsplit(".", 1)[-1], []).append(path.stem)
+        if abstract(path.stem, text):
+            closed.add(path.stem)
+    names, seen = [], set()
+
+    def add(name):
+        if name in seen:
+            return
+        seen.add(name)
+        if name not in closed:
+            names.append(name)
+            return
+        for child in sorted(below.get(name, [])):
+            add(child)
+
+    for stem in stems:
+        add(stem)
+    return names
+
+
 def test(recipe, workspace, files, log, limit=LIMIT):
     """Run the tests in these files, module by module, as {test: "passed", "failed" or "skipped"}. None where the build
-    failed before any test ran, or a command ran out of time. A file that is not there, or holds no code, is left out."""
+    failed before any test ran, or a command ran out of time. A file that is not there, or holds no code, is left out,
+    and so is a module where no test is left to name."""
     workspace, modules = Path(workspace), {}
     for path in files:
         if PurePosixPath(path).suffix in CODE and (workspace / path).is_file():
             modules.setdefault(module(workspace, path, recipe["build_file"]), []).append(path)
     found = {}
     for folder, paths in sorted(modules.items()):
-        names = [PurePosixPath(path).stem if recipe["name"] == "class" else str(PurePosixPath(path).relative_to(folder)) for path in paths]
+        names = classes(workspace, folder, paths) if recipe["name"] == "class" else [str(PurePosixPath(path).relative_to(folder)) for path in paths]
+        if not names:
+            continue
         reports = str(PurePosixPath(recipe["reports"].replace("{module}", folder)))
         for old in workspace.glob(reports):
             old.unlink()  # a report from an earlier run would read as this one's

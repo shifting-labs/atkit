@@ -2625,6 +2625,17 @@ class TestTasks(Made, unittest.TestCase):
         self.assertEqual(recipes.test(nested, self.repo, ["lib/tests/test_lib.py", "tests/test_app.py"], self.root / "log"),
                          {"test_lib.test_x": "passed", "test_app.test_add": "passed", "test_app.test_zero": "passed"})
 
+    def test_an_abstract_test_class_is_run_through_the_classes_below_it_in_its_module(self):
+        java = self.root / "java"
+        for path, text in (("m/BaseT.java", "public abstract class BaseT {}"), ("m/MidT.java", "abstract class MidT\n        extends BaseT {}"),
+                           ("m/TestA.java", "class TestA extends MidT {}"), ("m/TestB.java", "public class TestB extends p.BaseT<String> {}"),
+                           ("m/TestC.java", "class TestC {}"), ("m/BaseLone.java", "abstract class BaseLone {}"), ("other/TestD.java", "class TestD extends BaseT {}")):
+            (java / path).parent.mkdir(parents=True, exist_ok=True)
+            (java / path).write_text(text)
+        self.assertEqual(recipes.classes(java, "m", ["m/BaseT.java", "m/TestC.java", "m/TestA.java"]), ["TestA", "TestB", "TestC"])
+        self.assertEqual(recipes.classes(java, "m", ["m/TestC.java"]), ["TestC"])
+        self.assertEqual(recipes.classes(java, "m", ["m/BaseLone.java"]), [])  # nothing runs it, so no command runs for it
+
     def test_a_recipe_is_proposed_from_the_build_files_at_the_root(self):
         def proposed(**files):
             folder = Path(tempfile.mkdtemp(dir=self.root))

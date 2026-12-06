@@ -155,6 +155,8 @@ def check(task, repo, recipe, prepared, folder, log):
         before = recipes.test(recipe, copy, task["tests"], log)
         if before is None:
             return {"left_out": "its tests do not build at the starting point"}
+        if not before:
+            return {"left_out": "none of its tests runs at the starting point"}
         git(copy, "checkout", "--quiet", "--force", "--detach", task["merge"])
         after = recipes.test(recipe, copy, task["tests"], log)
         if after is None:
