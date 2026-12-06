@@ -36,8 +36,9 @@ def score(task, recipe, copy, repo, files, before, log):
     the starting point. Returns {"built", "solved", "passed" and "of" for the pull request's tests, "regressions", the
     existing test files the agent "removed" that the pull request left, and
     "own": the agent's test files, its new tests, how many fail at the starting point and how many pass at the merge,
-    None where they do not build there}. Regressions are None where the existing tests did not build at the starting
-    point. The copy is left at the merge."""
+    None where they do not build there}. Regressions are the existing tests that passed at the starting point and fail,
+    other than the pull request's own, which "passed" counts: its version of a test may expect what the old one did not.
+    They are None where the existing tests did not build at the starting point. The copy is left at the merge."""
     tasks.git(copy, "add", "--all")
     tasks.git(copy, *SIGNED, "commit", "--quiet", "--no-verify", "--allow-empty", "--message", "The agent's change")
     ran = tasks.git(copy, "rev-parse", "HEAD")
@@ -51,7 +52,9 @@ def score(task, recipe, copy, repo, files, before, log):
     if after is None:
         return {"built": False, "solved": False, "passed": 0, "of": len(wanted), "regressions": None, "removed": removed, "own": None}
     passed = sum(after.get(name) == "passed" for name in wanted)
-    regressions = None if before is None else sorted(name for name, state in before.items() if state == "passed" and after.get(name) == "failed")
+    ours = set(wanted)
+    regressions = None if before is None else sorted(name for name, state in before.items() if state == "passed" and after.get(name) == "failed"
+                                                     and name not in ours)
     found = {}
     for commit in (task["start"], task["merge"]):
         tasks.git(copy, "checkout", "--quiet", "--force", "--detach", commit)

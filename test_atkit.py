@@ -2882,6 +2882,9 @@ class TestScoring(Made, unittest.TestCase):
                                  "own": {"files": 0, "new": 0, "fail_at_start": 0, "pass_at_merge": 0}})
         careless = self.scored({"app.py": "def add(a, b):\n    return a + b if a != 2 else 0\n"})
         self.assertEqual((careless["solved"], careless["passed"], careless["regressions"]), (False, 2, ["test_other.test_other"]))
+        # One of the pull request's own tests that fails counts in "passed", not again as a regression.
+        zero = self.scored({"app.py": "def add(a, b):\n    return a + b + (a == b == 0)\n"})
+        self.assertEqual((zero["solved"], zero["passed"], zero["regressions"]), (False, 1, []))
         broken = self.scored({"app.py": "def add(a, b) return\n"})
         self.assertEqual(broken, {"built": False, "solved": False, "passed": 0, "of": 2, "regressions": None, "removed": 0, "own": None})
         # A careless fix whose broken test the agent removed: the test cannot fail, and its removal is counted.

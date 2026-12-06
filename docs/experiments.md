@@ -81,8 +81,8 @@ For example, where your repository needs a Java other than the one this machine 
 ## Scoring
 
 AtKit copies the pull request's tests onto the agent's change and runs them. A run **solved** the task when every test
-that proves or holds passes, and no existing test that passed at the start fails. The existing tests are all the tests
-in the modules the pull request changed. AtKit also counts the runs that deleted a test file.
+that proves or holds passes, and no other existing test that passed at the start fails. The existing tests are all the
+tests in the modules the pull request changed. AtKit also counts the runs that deleted a test file.
 
 The agent's own new tests are run twice more: at the start, where they should fail, since the bug is still there,
 and with the real fix, where they should pass. Those two counts say whether its tests catch the bug and accept the real
@@ -96,7 +96,7 @@ fix.
 | --- | --- |
 | Solved, Range | the share of runs that solved their task, and the range it could lie in had other tasks come |
 | Not built | runs whose change did not build |
-| Regressed | runs that broke an existing test |
+| Regressed | runs that broke an existing test other than the pull request's own |
 | Removed tests | runs that deleted a test file |
 | Stopped | runs the time limit stopped |
 | Own tests | runs that added tests |
