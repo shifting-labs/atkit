@@ -2682,7 +2682,16 @@ if sys.argv[1:2] == ["sandbox"]:
     if os.environ.get("ATKIT_TEST_PROBE"):
         open("atkit-probe.txt", "w").write(os.environ["ATKIT_TEST_PROBE"])
     sys.exit(0)
+if "--help" in sys.argv:
+    print("  --effort <level>   Effort level for the current session\\n                     (low, medium, high, xhigh, max)")
+    sys.exit(0)
 brief = sys.stdin.read()
+if brief == "Reply with the word done.":  # the check that the agent runs with its model and effort
+    if 'model_reasoning_effort="bogus"' in sys.argv:
+        print(json.dumps({{"type": "turn.failed", "error": {{"message": json.dumps({{"error": {{"message": "Invalid value: 'bogus'."}}}})}}}}))
+        sys.exit(1)
+    print("done")
+    sys.exit(0)
 open(os.environ["ATKIT_TEST_RECORD"], "a").write(json.dumps({{"argv": sys.argv, "cwd": os.getcwd(), "brief": brief, "copy": os.environ.get("ATKIT_TEST_COPY"),
                                                              "session": os.environ.get("CLAUDECODE"), "memory": os.environ.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY"),
                                                              "beside": sorted(os.listdir(os.path.dirname(os.path.dirname(os.getcwd()))))}}) + "\\n")
@@ -2777,12 +2786,16 @@ class TestRuns(Made, unittest.TestCase):
                         "features.computer_use=false", "features.apps=false"):
             self.assertIn(setting, settings)
         self.assertEqual(argv[-3:], ["--model", "model-c", "-"])
+        with mock.patch.dict(os.environ, {"PATH": str(self.root / "bin")}):
+            self.assertEqual(runs.codex(model="model-c", effort="xhigh")[-5:], ["--model", "model-c", "-c", 'model_reasoning_effort="xhigh"', "-"])
         with mock.patch.dict(os.environ, {"PATH": str(self.root / "nothing")}):
             self.assertIsNone(runs.codex())
 
     def test_claude_code_runs_sandboxed_offline_with_no_session_and_none_of_the_persons_settings(self):
         with mock.patch.dict(os.environ, {"PATH": str(self.root / "bin")}):
             argv = runs.claude_code(model="model-a")
+            self.assertEqual(runs.claude_code(effort="high")[-2:], ["--effort", "high"])
+        self.assertNotIn("--effort", argv)  # no effort named, the agent's own default
         with mock.patch.dict(os.environ, {"PATH": str(self.root / "nothing")}):
             self.assertIsNone(runs.claude_code())
         self.assertEqual(argv[:2], [str(self.root / "bin" / "claude"), "-p"])
@@ -2941,7 +2954,8 @@ class TestExperiments(Made, unittest.TestCase):
         self.told = []
 
     def made(self, **settings):
-        experiments.new("demo", self.repo, "owner/name", "2026-09-01", gh=str(self.gh), agents={"Codex": None, "Claude Code": "model-a"}, tell=self.told.append)
+        experiments.new("demo", self.repo, "owner/name", "2026-09-01", gh=str(self.gh), agents=[{"agent": "Codex"}, {"agent": "Claude Code", "model": "model-a"}],
+                        tell=self.told.append)
         path = self.root / "atkit" / "experiments" / "demo" / "experiment.json"
         path.write_text(json.dumps({**json.loads(path.read_text()), "recipe": self.RECIPE, **settings}))  # the person filled in the recipe
         return path.parent
@@ -2951,7 +2965,8 @@ class TestExperiments(Made, unittest.TestCase):
         settings = json.loads((place / "experiment.json").read_text())
         self.assertEqual({key: settings[key] for key in ("repository", "github", "since", "limit", "runs", "tasks", "agents")},
                          {"repository": str(self.repo.resolve()), "github": "owner/name", "since": "2026-09-01", "limit": 45, "runs": 1, "tasks": 10,
-                          "agents": [{"agent": "Codex", "model": None}, {"agent": "Claude Code", "model": "model-a"}]})
+                          "agents": [{"name": "Codex", "agent": "Codex", "model": None, "effort": None},
+                                     {"name": "Claude Code model-a", "agent": "Claude Code", "model": "model-a", "effort": None}]})
         found = json.loads((place / "tasks.json").read_text())
         self.assertEqual([one["id"] for one in found["tasks"]], ["13", "8", "7"])
         self.assertEqual(found["left_out"]["names no issue"], 1)
@@ -2962,13 +2977,15 @@ class TestExperiments(Made, unittest.TestCase):
             with self.assertRaisesRegex(ValueError, words):
                 experiments.new(name, self.repo, "owner/name", gh=str(self.gh))
         with self.assertRaisesRegex(ValueError, "not Other"):
-            experiments.new("other", self.repo, "owner/name", gh=str(self.gh), agents={"Other": None})
+            experiments.new("other", self.repo, "owner/name", gh=str(self.gh), agents=[{"agent": "Other"}])
+        with self.assertRaisesRegex(ValueError, "two setups are both codex-high"):
+            experiments.new("other", self.repo, "owner/name", gh=str(self.gh), agents=[{"agent": "Codex", "effort": "high"}, experiments.setup("codex@high")])
         with self.assertRaisesRegex(ValueError, "--github owner/name"):
             experiments.new("other", self.repo, gh=str(self.gh))
         # By default every agent on the machine runs, with its own default model.
         experiments.new("both", self.repo, "owner/name", gh=str(self.gh), tell=self.told.append)
         both = json.loads((place.parent / "both" / "experiment.json").read_text())
-        self.assertEqual(both["agents"], [{"agent": "Claude Code", "model": None}, {"agent": "Codex", "model": None}])
+        self.assertEqual([one["name"] for one in both["agents"]], ["Claude Code", "Codex"])
 
     def test_the_github_repository_is_read_from_the_clones_remotes_without_its_address(self):
         self.assertIsNone(experiments.github(self.repo))
@@ -3005,17 +3022,18 @@ class TestExperiments(Made, unittest.TestCase):
         place = self.made(tasks=1)
         experiments.go("demo", True, tell=self.told.append)
         saved = sorted(path.name for path in (place / "runs" / "7").iterdir())
-        self.assertEqual(saved, ["claude-code-1.diff", "claude-code-1.json", "claude-code-1.jsonl", "codex-1.diff", "codex-1.json", "codex-1.jsonl"])
-        record = json.loads((place / "runs" / "7" / "claude-code-1.json").read_text())
-        self.assertEqual({key: record[key] for key in ("task", "agent", "model", "run", "limit", "stopped", "source_named")},
-                         {"task": "7", "agent": "Claude Code", "model": "model-a", "run": 1, "limit": 45, "stopped": False, "source_named": False})
+        self.assertEqual(saved, ["claude-code-model-a-1.diff", "claude-code-model-a-1.json", "claude-code-model-a-1.jsonl", "codex-1.diff", "codex-1.json", "codex-1.jsonl"])
+        record = json.loads((place / "runs" / "7" / "claude-code-model-a-1.json").read_text())
+        self.assertEqual({key: record[key] for key in ("task", "setup", "agent", "model", "effort", "run", "limit", "stopped", "source_named")},
+                         {"task": "7", "setup": "Claude Code model-a", "agent": "Claude Code", "model": "model-a", "effort": None, "run": 1, "limit": 45, "stopped": False,
+                          "source_named": False})
         self.assertEqual(record["score"], {"built": True, "solved": True, "passed": 2, "of": 2, "regressions": [], "removed": 0,
                                            "own": {"files": 1, "new": 1, "fail_at_start": 1, "pass_at_merge": 1}})
         called = [json.loads(line) for line in (self.root / "agent.jsonl").read_text().splitlines()]
         self.assertEqual(len(called), 4)  # each agent's network check, then each agent's run
         self.assertEqual(Path(called[2]["cwd"]).name, "name")  # the copy is named as the repository is
         self.assertEqual([one["memory"] for one in called[2:]], [None, "1"])  # each agent's own settings
-        self.assertEqual(called[3]["beside"], ["claude-code-1", "start"])  # the first run's copy was gone before the second
+        self.assertEqual(called[3]["beside"], ["claude-code-model-a-1", "start"])  # the first run's copy was gone before the second
         self.assertEqual(list((self.root / "atkit" / "work" / "demo").iterdir()), [])
         # A stopped experiment goes on with the run that is not saved, and runs nothing else again.
         (place / "runs" / "7" / "codex-1.json").unlink()
@@ -3033,7 +3051,7 @@ class TestExperiments(Made, unittest.TestCase):
         self.assertEqual((claude_row["solved"]["value"], claude_row["own_tests"], claude_row["own_catch"], claude_row["own_accept"]), (100.0, 1, 1, 1))
         self.assertEqual(json.loads((place / "results.json").read_text()), made)
         text = cli.compared(made)
-        self.assertIn("Claude Code  model-a", text)
+        self.assertIn("Claude Code model-a  ", text)
         self.assertIn("100%", text)
         self.assertIn(" 1234568 ", cli.compared({**made, "agents": [{**claude_row, "input": 1234567.5}]}))  # the middle of two runs, whole
 
@@ -3045,6 +3063,14 @@ class TestExperiments(Made, unittest.TestCase):
         with mock.patch.dict(os.environ, {"ATKIT_TEST_PROBE": ""}):
             with self.assertRaisesRegex(ValueError, "could not be checked"):
                 experiments.go("demo", True, tell=self.told.append)
+        # An effort the agent does not take stops the experiment before any run, though one agent would only ignore it.
+        path = self.root / "atkit" / "experiments" / "demo" / "experiment.json"
+        for setup, words in ((experiments.named("Codex", None, "bogus"), "Codex bogus does not run as set, so no run started: Invalid value: 'bogus'."),
+                             (experiments.named("Claude Code", None, "huge"), "its efforts are low, medium, high, xhigh, max, not huge")):
+            path.write_text(json.dumps({**json.loads(path.read_text()), "agents": [setup]}))
+            with self.assertRaisesRegex(ValueError, re.escape(words)):
+                experiments.go("demo", True, tell=self.told.append)
+        self.assertFalse((self.root / "agent.jsonl").exists() and "Fix the issue" in (self.root / "agent.jsonl").read_text())  # no run started
         with experiments.alone():
             with self.assertRaisesRegex(ValueError, "another experiment is running"):
                 experiments.go("demo", False, tell=self.told.append)
@@ -3071,15 +3097,29 @@ class TestExperiments(Made, unittest.TestCase):
 
     def test_the_command_makes_an_experiment_and_says_what_is_wrong(self):
         with contextlib.redirect_stderr(io.StringIO()) as said:
-            self.assertEqual(cli.main(["experiment", "new", "cli", "--repo", str(self.repo), "--github", "owner/name", "--limit", "90", "--agent", "Codex=model-c"]), 0)
+            self.assertEqual(cli.main(["experiment", "new", "cli", "--repo", str(self.repo), "--github", "owner/name", "--limit", "90", "--agent", "Codex=model-c",
+                                       "--agent", "claude-code@high", "--agent", "claude-code@xhigh"]), 0)
         settings = json.loads((self.root / "atkit" / "experiments" / "cli" / "experiment.json").read_text())
-        self.assertEqual((settings["limit"], settings["agents"]), (90, [{"agent": "Codex", "model": "model-c"}]))
+        self.assertEqual((settings["limit"], [one["name"] for one in settings["agents"]]), (90, ["Codex model-c", "Claude Code high", "Claude Code xhigh"]))
         self.assertIn("Made the experiment cli", said.getvalue())
         for argv, words in ((["experiment", "new", "x"], "--repo FOLDER"), (["experiment", "check", "cli"], "fill in its test and reports"),
                             (["experiment", "new", "y", "--repo", str(self.repo), "--runs", "0"], "one or more")):
             with contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
                 cli.main(argv)
             self.assertIn(words, said.getvalue())
+
+    def test_a_setup_is_written_as_its_agent_model_and_effort(self):
+        for text, expected in (("claude-code@high", ("Claude Code", None, "high")), ("Codex=model-c", ("Codex", "model-c", None)),
+                               ("codex=model-c@xhigh", ("Codex", "model-c", "xhigh")), ("Claude Code=vendor@20250514", ("Claude Code", "vendor@20250514", None)),
+                               ("other@low", ("other", None, "low"))):
+            self.assertEqual(tuple(experiments.setup(text).values()), expected)
+        self.assertEqual(experiments.slug("Codex org/model.v2 high"), "codex-org-model.v2-high")
+        # A setup's runs are its own, though another setup's name starts as its name does.
+        place = self.root / "atkit" / "experiments" / "demo"
+        (place / "runs" / "7").mkdir(parents=True)
+        for stem in ("claude-code-1", "claude-code-high-1", "claude-code-2"):
+            (place / "runs" / "7" / f"{stem}.json").write_text(json.dumps({"stem": stem}))
+        self.assertEqual([one["stem"] for one in experiments.ran(place, experiments.named("Claude Code"))], ["claude-code-1", "claude-code-2"])
 
 
 if __name__ == "__main__":

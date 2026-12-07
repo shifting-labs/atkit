@@ -4,6 +4,7 @@ nothing of it goes anywhere else. Its workspaces are made in AtKit's work folder
 that task is done, since a large repository's copy takes gigabytes. Each result is saved as soon as it is made, so an
 experiment that was stopped goes on from where it was."""
 
+from collections import Counter
 from contextlib import contextmanager
 import json
 import os
@@ -19,8 +20,11 @@ from atkit import kept, out, recipes, runs, scoring, sources, tasks
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SINCE, LIMIT, RUNS, TASKS = "2026-09-01", 45, 1, 10  # merged since, minutes for a run, runs of each agent on a task, tasks
-# For each agent: its command line, how its tokens are read, what its environment adds, and its network check.
-AGENTS = {"Claude Code": (runs.claude_code, runs.claude_usage, runs.CLAUDE_ENV, runs.claude_probe), "Codex": (runs.codex, runs.codex_usage, {}, runs.codex_probe)}
+# For each agent: its command line, how its tokens are read, what its environment adds, its network check, and its
+# check that it runs with a setup's model and effort.
+AGENTS = {"Claude Code": (runs.claude_code, runs.claude_usage, runs.CLAUDE_ENV, runs.claude_probe, runs.claude_ready),
+          "Codex": (runs.codex, runs.codex_usage, {}, runs.codex_probe, runs.codex_ready)}
+WORD = re.compile(r"[a-z]+")  # an effort: a model's own name may hold an @, as in vendor@date, but not a plain word after it
 BUSY = 0.5  # the share of the machine's processors in use above which a run waits
 SLEPT = 60  # the seconds the wall clock may run ahead of the steady one before the machine counts as having slept
 
@@ -69,13 +73,16 @@ def new(name, repo, github_name=None, since=SINCE, limit=LIMIT, count=RUNS, want
     github_name = github_name or github(root)
     if not github_name:
         raise ValueError("name the GitHub repository the clone came from: --github owner/name")
-    unknown = [one for one in agents or () if one not in AGENTS]
+    unknown = [one["agent"] for one in agents or () if one["agent"] not in AGENTS]
     if unknown:
         raise ValueError(f"AtKit runs {' and '.join(AGENTS)}, not {', '.join(unknown)}")
-    picked = [{"agent": one, "model": model} for one, model in (agents or {}).items()] or [
-        {"agent": one, "model": None} for one, (argv, *_) in AGENTS.items() if argv()]
+    picked = [named(one["agent"], one.get("model"), one.get("effort")) for one in agents or ()] or [
+        named(one) for one, (argv, *_) in AGENTS.items() if argv()]
     if not picked:
         raise ValueError(f"an experiment needs {' or '.join(AGENTS)} on this machine")
+    twice = [name for name, count in Counter(slug(one["name"]) for one in picked).items() if count > 1]
+    if twice:
+        raise ValueError(f"two setups are both {twice[0]}: give them different models or efforts")
     kind, recipe = recipes.propose(root)
     found, left = tasks.made(github_name, root, since, gh)
     settings = {"repository": root, "github": github_name, "since": since, "limit": limit, "runs": count, "tasks": wanted, "agents": picked, "recipe": recipe}
@@ -89,13 +96,39 @@ def new(name, repo, github_name=None, since=SINCE, limit=LIMIT, count=RUNS, want
     return settings
 
 
-def slug(agent):
-    return agent.lower().replace(" ", "-")
+def named(agent, model=None, effort=None):
+    """A setup: an agent with a model and an effort, None for its own default, and a name made of all three."""
+    return {"name": " ".join(filter(None, (agent, model, effort))), "agent": agent, "model": model, "effort": effort}
+
+
+def setup(text):
+    """A setup as a person writes it, AGENT[=MODEL][@EFFORT], such as claude-code@high or Codex=model-c: {"agent",
+    "model", "effort"}. The agent is named as AtKit names it or in lower case with dashes. The effort is the plain word
+    after the last @, since a model's own name may hold an @; which efforts there are is the agent's and the model's
+    to say."""
+    agent, _, model = text.partition("=")
+    head, at, tail = (model or agent).rpartition("@")
+    effort = tail if at and WORD.fullmatch(tail) else None
+    if effort:
+        model, agent = (head, agent) if model else (model, head)
+    known = {slug(name): name for name in AGENTS}
+    return {"agent": known.get(slug(agent.strip()), agent.strip()), "model": model.strip() or None, "effort": effort}
+
+
+def slug(name):
+    """A setup's name as the start of a file name."""
+    return re.sub(r"[^a-z0-9._]+", "-", name.lower()).strip("-")
+
+
+def ran(place, setup):
+    """A setup's saved runs, as their records. A setup whose name starts as this one's is another's."""
+    return [json.loads(path.read_text(encoding="utf-8")) for path in sorted((place / "runs").glob(f"*/{slug(setup['name'])}-*.json"))
+            if re.fullmatch(rf"{re.escape(slug(setup['name']))}-\d+", path.stem)]
 
 
 def done(place, task, settings):
     """Whether every run of a task is scored."""
-    return all((place / "runs" / task["id"] / f"{slug(one['agent'])}-{run}.json").is_file() for one in settings["agents"] for run in range(1, settings["runs"] + 1))
+    return all((place / "runs" / task["id"] / f"{slug(one['name'])}-{run}.json").is_file() for one in settings["agents"] for run in range(1, settings["runs"] + 1))
 
 
 @contextmanager
@@ -146,16 +179,21 @@ def awake(work, tell, said):
         tell(said)
 
 
-def checked_network(agent, model, place, tell):
-    """Prove that an agent's commands cannot reach the network, as a run has them, or raise ValueError."""
+def checked_network(agent, model, effort, place, tell):
+    """Prove that an agent's commands cannot reach the network, as a run has them, and that it runs with this model and
+    effort, or raise ValueError: an agent that ignores an effort, or fails on one, would make every run say nothing."""
     probe = place / "probe"
     shutil.rmtree(probe, ignore_errors=True)
     probe.mkdir(parents=True)
     tell(f"Checking that {agent}'s commands cannot reach the network." + (" This asks its model once." if agent == "Claude Code" else ""))
-    found = AGENTS[agent][3](probe, model)
-    shutil.rmtree(probe, ignore_errors=True)
+    found = AGENTS[agent][3](probe, model, effort)
     if found != "blocked":
+        shutil.rmtree(probe, ignore_errors=True)
         raise ValueError(f"{agent}'s commands {'reached the network' if found == 'reached' else 'could not be checked'}, so no run started")
+    why = AGENTS[agent][4](probe, model, effort)
+    shutil.rmtree(probe, ignore_errors=True)
+    if why:
+        raise ValueError(f"{' '.join(filter(None, (agent, model, effort)))} does not run as set, so no run started: {why}")
 
 
 def go(name, agents_too, tell=say):
@@ -166,8 +204,8 @@ def go(name, agents_too, tell=say):
     repo, recipe = settings["repository"], settings["recipe"]
     with alone():
         if agents_too:
-            for one in settings["agents"]:
-                checked_network(one["agent"], one["model"], work, tell)
+            for agent, model, effort in dict.fromkeys((one["agent"], one["model"], one["effort"]) for one in settings["agents"]):
+                checked_network(agent, model, effort, work, tell)
         passed = 0
         for task in found["tasks"]:
             if passed >= settings["tasks"]:
@@ -213,18 +251,18 @@ def go(name, agents_too, tell=say):
 
 
 def attempt(name, settings, task, prepared, one, run, here, log, tell):
-    """One agent's run on a task, scored and saved, unless it is saved already."""
+    """One setup's run on a task, scored and saved, unless it is saved already."""
     place = folder(name)
-    saved = place / "runs" / task["id"] / f"{slug(one['agent'])}-{run}.json"
+    saved = place / "runs" / task["id"] / f"{slug(one['name'])}-{run}.json"
     if saved.is_file():
         return
-    argv_of, usage, env, _ = AGENTS[one["agent"]]
-    argv = argv_of(one["model"])
+    argv_of, usage, env, *_ = AGENTS[one["agent"]]
+    argv = argv_of(one["model"], one["effort"])
     if not argv:
         raise ValueError(f"{one['agent']} is not installed on this machine")
     free(tell)
-    tell(f"Task {task['id']}: {one['agent']}, run {run}, for up to {settings['limit']} minutes.")
-    copy = here / f"{slug(one['agent'])}-{run}" / settings["github"].split("/")[1]
+    tell(f"Task {task['id']}: {one['name']}, run {run}, for up to {settings['limit']} minutes.")
+    copy = here / f"{slug(one['name'])}-{run}" / settings["github"].split("/")[1]
 
     def once():
         copy.parent.mkdir(parents=True, exist_ok=True)
@@ -233,9 +271,10 @@ def attempt(name, settings, task, prepared, one, run, here, log, tell):
             return measured, scoring.score(task, settings["recipe"], copy, settings["repository"], task["existing"], task["baseline"], log)
         finally:
             shutil.rmtree(copy.parent, ignore_errors=True)
-    measured, scored = awake(once, tell, f"Task {task['id']}: the machine slept during {one['agent']}'s run or its scoring, so it runs again.")
-    out.replace(saved, {"task": task["id"], "agent": one["agent"], "model": one["model"], "run": run, "limit": settings["limit"], **measured, "score": scored})
-    tell(f"Task {task['id']}: {one['agent']} {'solved it' if scored['solved'] else 'did not solve it'}.")
+    measured, scored = awake(once, tell, f"Task {task['id']}: the machine slept during {one['name']}'s run or its scoring, so it runs again.")
+    out.replace(saved, {"task": task["id"], "setup": one["name"], "agent": one["agent"], "model": one["model"], "effort": one["effort"], "run": run,
+                        "limit": settings["limit"], **measured, "score": scored})
+    tell(f"Task {task['id']}: {one['name']} {'solved it' if scored['solved'] else 'did not solve it'}.")
 
 
 def middle(numbers):
@@ -244,20 +283,20 @@ def middle(numbers):
 
 
 def results(name):
-    """Each agent's results: its runs, the share it solved with its range, drawn by task, and beside it the runs whose
+    """Each setup's results: its runs, the share it solved with its range, drawn by task, and beside it the runs whose
     change did not build, that broke an existing test, or that the time limit stopped, what its own tests did, and the
     middle of its minutes, tokens, turns and tool calls."""
     settings, found = load(name)
     place, rows = folder(name), []
     for one in settings["agents"]:
-        records = [json.loads(path.read_text(encoding="utf-8")) for path in sorted((place / "runs").glob(f"*/{slug(one['agent'])}-*.json"))]
+        records = ran(place, one)
         by_task = {}
         for record in records:
             pair = by_task.setdefault(record["task"], [0, 0])
             pair[0] += record["score"]["solved"]
             pair[1] += 1
         scores = [record["score"] for record in records]
-        rows.append({"agent": one["agent"], "model": one["model"], "runs": len(records), "tasks": len(by_task),
+        rows.append({"setup": one["name"], "agent": one["agent"], "model": one["model"], "effort": one["effort"], "runs": len(records), "tasks": len(by_task),
                      "solved": out.ranged(kept.ranged(list(by_task.values())), len(records)),
                      "not_built": sum(not score["built"] for score in scores), "regressed": sum(bool(score["regressions"]) for score in scores),
                      "removed_tests": sum(score.get("removed", 0) > 0 for score in scores), "stopped": sum(record["stopped"] for record in records),

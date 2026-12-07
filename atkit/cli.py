@@ -98,19 +98,19 @@ def listed(rows, days, gone=()):
 
 
 def compared(made):
-    """An experiment's results as text: for each agent, the share of runs that solved their task with its range, and
+    """An experiment's results as text: for each setup, the share of runs that solved their task with its range, and
     what else the runs did."""
     lines = [f"AtKit experiment {made['experiment']}, on {made['github']}: {made['tasks']} tasks pass the check, of {made['checked']} checked", ""]
-    rows = [("Agent", "Model", "Runs", "Solved", "Range", "Not built", "Regressed", "Removed tests", "Stopped", "Own tests", "Catch the bug", "Accept the fix",
+    rows = [("Setup", "Runs", "Solved", "Range", "Not built", "Regressed", "Removed tests", "Stopped", "Own tests", "Catch the bug", "Accept the fix",
              "Minutes", "Tokens in", "Tokens out", "Turns", "Calls")]
     for one in made["agents"]:
         share = one["solved"]
-        rows.append((one["agent"], one["model"] or "its default", str(one["runs"]), "" if share["value"] is None else f"{share['value']:.0f}%",
+        rows.append((one["setup"], str(one["runs"]), "" if share["value"] is None else f"{share['value']:.0f}%",
                      "" if share["low"] is None else f"{share['low']:.0f} to {share['high']:.0f}", *(str(one[key]) for key in (
                          "not_built", "regressed", "removed_tests", "stopped", "own_tests", "own_catch", "own_accept")),
                      *("" if one[key] is None else f"{one[key]:g}" if key == "minutes" else str(round(one[key])) for key in ("minutes", "input", "output", "turns", "calls"))))
     widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]))]
-    lines += ["  ".join([row[0].ljust(widths[0]), row[1].ljust(widths[1])] + [cell.rjust(width) for cell, width in zip(row[2:], widths[2:])]) for row in rows]
+    lines += ["  ".join([row[0].ljust(widths[0])] + [cell.rjust(width) for cell, width in zip(row[1:], widths[1:])]) for row in rows]
     lines += ["", "Minutes, tokens, turns and calls are the middle run's. Own tests are the runs that added tests; of those, the runs whose new tests "
               "fail before the fix, and whose new tests all pass with the real fix."]
     return "\n".join(lines)
@@ -160,8 +160,8 @@ def main(argv=None):
     trying.add_argument("--limit", type=int, default=experiments.LIMIT, help="new: the minutes each run has (default: %(default)s)")
     trying.add_argument("--runs", type=int, default=experiments.RUNS, help="new: the runs of each agent on each task (default: %(default)s)")
     trying.add_argument("--tasks", type=int, default=experiments.TASKS, help="new: the tasks to run, the newest that pass the check (default: %(default)s)")
-    trying.add_argument("--agent", action="append", metavar="AGENT[=MODEL]", help=f"new: an agent to run, {' or '.join(experiments.AGENTS)}, and its model "
-                        "(default: each one on this machine, with its own default model)")
+    trying.add_argument("--agent", action="append", metavar="AGENT[=MODEL][@EFFORT]", help=f"new: a setup to run, {' or '.join(experiments.AGENTS)} with a model "
+                        "and an effort, such as claude-code@high; once for each setup (default: each agent on this machine, with its own default model and effort)")
     args = parser.parse_args(argv)
     if args.command == "experiment":
         try:
@@ -170,8 +170,7 @@ def main(argv=None):
                     parser.error("name the repository's clone: atkit experiment new NAME --repo FOLDER")
                 if min(args.limit, args.runs, args.tasks) < 1:
                     parser.error("the limit, the runs and the tasks are each one or more")
-                agents = dict(one.partition("=")[::2] for one in args.agent or ())
-                experiments.new(args.name, args.repo, args.github, args.since, args.limit, args.runs, args.tasks, {one: model or None for one, model in agents.items()})
+                experiments.new(args.name, args.repo, args.github, args.since, args.limit, args.runs, args.tasks, [experiments.setup(one) for one in args.agent or ()])
             elif args.action == "results":
                 print(compared(experiments.results(args.name)))
             else:

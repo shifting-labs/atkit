@@ -7,6 +7,7 @@ Its session is not saved, so AtKit's measure of the person's own work never read
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -42,8 +43,8 @@ def brief(task):
     return "\n\n".join([*issues, LINE]) + "\n"
 
 
-def claude_code(model=None):
-    """How Claude Code runs a task: with only the repository's own settings and none of the person's, no MCP server, the
+def claude_code(model=None, effort=None):
+    """How Claude Code runs a task, with this model and effort or else its own defaults: with only the repository's own settings and none of the person's, no MCP server, the
     tools that read, edit and run commands and its subagents and no others, its sandbox on for every command with no
     way around it and no host allowed, edits in the copy only, nothing that would ask a person, saving no session, and
     printing its events as JSON lines. Auto memory is off through CLAUDE_ENV. None where Claude Code is not installed.
@@ -56,7 +57,7 @@ def claude_code(model=None):
     return [program, "-p", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--setting-sources", "project", "--strict-mcp-config",
             "--permission-mode", "acceptEdits", "--permission-prompts", "none", "--tools", TOOLS, "--allowedTools", "Bash", "--disallowedTools", "WebSearch,WebFetch,mcp__*",
             "--settings", json.dumps(settings),
-            *(["--model", model] if model else [])]
+            *(["--model", model] if model else []), *(["--effort", effort] if effort else [])]
 
 
 CLAUDE_ENV = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
@@ -80,11 +81,11 @@ def claude_usage(lines):
     return used
 
 
-def claude_probe(folder, model=None, limit=300):
+def claude_probe(folder, model=None, effort=None, limit=300):
     """Whether a command Claude Code runs, as a run has it, is cut off from the network: "blocked", "reached", or None
     where the check could not run. Claude Code has no way to run a command in its sandbox without its model, so it is
-    asked to run one, which spends a few tokens."""
-    argv = claude_code(model)
+    asked to run one, which spends a few tokens. An effort the model does not take fails the check, before any run."""
+    argv = claude_code(model, effort)
     if not argv:
         return None
     asked = f"Run this command once with the Bash tool, exactly as written, then reply with the word done.\n\n{shlex.quote(sys.executable)} -c {shlex.quote(PROBE)}\n"
@@ -92,8 +93,8 @@ def claude_probe(folder, model=None, limit=300):
     return probed(folder)
 
 
-def codex(model=None):
-    """How Codex runs a task: without the person's config or rules, in its workspace-write sandbox with the network
+def codex(model=None, effort=None):
+    """How Codex runs a task, with this model and reasoning effort or else its own defaults: without the person's config or rules, in its workspace-write sandbox with the network
     off, never asking for approval, with no web search and none of the features that reach outside, saving no
     session, and printing its events as JSON lines. None where Codex is not installed."""
     program = shutil.which("codex")
@@ -101,7 +102,7 @@ def codex(model=None):
         return None
     return [program, "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--sandbox", "workspace-write", "-c", 'approval_policy="never"',
             "-c", "sandbox_workspace_write.network_access=false", "-c", 'web_search="disabled"', *(part for name in UNUSED for part in ("-c", f"features.{name}=false")),
-            *(["--model", model] if model else []), "-"]
+            *(["--model", model] if model else []), *(["-c", f"model_reasoning_effort={json.dumps(effort)}"] if effort else []), "-"]
 
 
 def codex_usage(lines):
@@ -118,7 +119,7 @@ def codex_usage(lines):
     return used
 
 
-def codex_probe(folder, model=None):
+def codex_probe(folder, model=None, effort=None):
     """Whether a command in Codex's sandbox, as a run has it, is cut off from the network: "blocked", "reached", or
     None where the check could not run."""
     program = shutil.which("codex")
@@ -127,6 +128,44 @@ def codex_probe(folder, model=None):
     subprocess.run([program, "sandbox", "-c", 'sandbox_mode="workspace-write"', "-c", "sandbox_workspace_write.network_access=false", "--", sys.executable, "-c", PROBE],
                    cwd=folder, env=outside(os.environ), capture_output=True, timeout=120)
     return probed(folder)
+
+
+def claude_ready(folder, model=None, effort=None):
+    """Why Claude Code would not run with this effort, or None. Claude Code runs at its default effort when it does not
+    know the one named, and says so only on its error output, so the effort is checked against the levels its help
+    names. Its model is checked by its network check, which asks it."""
+    program = shutil.which("claude")
+    if not effort or not program:
+        return None
+    printed = subprocess.run([program, "--help"], capture_output=True, text=True, timeout=60).stdout
+    levels = re.search(r"--effort <\w+>[^(]*\(([^)]*)\)", printed)
+    known = [one.strip() for one in levels[1].split(",")] if levels else []
+    return None if not known or effort in known else f"its efforts are {', '.join(known)}, not {effort}"
+
+
+def codex_ready(folder, model=None, effort=None, limit=300):
+    """Why Codex would not run with this model and effort, or None. It is asked for one word with them: a model or an
+    effort it does not take fails that at once, as it would fail every run."""
+    argv = codex(model, effort)
+    if not argv:
+        return None
+    subprocess.run(["git", "init", "--quiet", str(folder)], capture_output=True)  # Codex works in a repository
+    done = subprocess.run(argv, cwd=folder, input="Reply with the word done.", env=outside(os.environ), capture_output=True, text=True, timeout=limit)
+    if not done.returncode:
+        return None
+    said = None
+    for line in done.stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "turn.failed" and isinstance(event.get("error"), dict):
+            said = str(event["error"].get("message", ""))
+    try:
+        said = json.loads(said)["error"]["message"]  # the model's own error, inside Codex's
+    except (TypeError, ValueError, KeyError):
+        pass
+    return (said or done.stderr.strip() or f"codex ended with exit code {done.returncode}")[-300:]
 
 
 def probed(folder):

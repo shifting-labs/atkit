@@ -9,7 +9,7 @@ and works without the network. AtKit then runs the pull request's own tests on w
 ```sh
 atkit experiment new demo --repo /path/to/clone    # read the merged pull requests, propose a recipe
 atkit experiment check demo                        # find the tasks that can be tested, with no agent
-atkit experiment run demo                          # run every agent on those tasks and score them
+atkit experiment run demo                          # run every setup on those tasks and score them
 atkit experiment results demo                      # the table of results
 ```
 
@@ -20,9 +20,16 @@ atkit experiment results demo                      # the table of results
 | `--github owner/name` | the GitHub repository the clone came from | the clone's `upstream`, else `origin` |
 | `--since DAY` | the pull requests merged on this day or after it | 2026-09-01 |
 | `--limit MINUTES` | the time each run has | 45 |
-| `--runs N` | the runs of each agent on each task | 1 |
+| `--runs N` | the runs of each setup on each task | 1 |
 | `--tasks N` | the tasks to run, the newest that pass the check | 10 |
-| `--agent AGENT[=MODEL]` | an agent to run, and its model; give it once for each agent | every agent installed |
+| `--agent AGENT[=MODEL][@EFFORT]` | a setup to run: an agent, its model and its effort; give it once for each setup | every agent installed, at its own defaults |
+
+A setup is an agent with a model and an effort, such as `claude-code@high`, `codex=MODEL@xhigh` or plain `codex`. One
+experiment can hold several setups of the same agent, so that two models or two efforts are compared on the same tasks.
+Which efforts there are is the agent's and the model's to say: Claude Code takes its own `--effort` levels, and Codex
+the levels its model offers. Before the first run, AtKit checks that each setup runs as it is set: Claude Code's effort
+against the levels its help names, since it would run at its default with one it does not know, and Codex with one
+short request, which fails on a model or an effort it does not take.
 
 AtKit runs Claude Code and Codex. It needs `gh` signed in to GitHub, which it uses once, in `new`, and the build tools
 your repository uses. An experiment is kept in `~/.atkit/experiments/NAME`, or under `ATKIT_HOME` when that is set.
@@ -92,7 +99,7 @@ fix.
 
 ## Results
 
-`results` prints one row for each agent, and saves it as `results.json` too.
+`results` prints one row for each setup, and saves it as `results.json` too.
 
 | Column | What it counts |
 | --- | --- |
@@ -112,7 +119,7 @@ The range is drawn by task. Fewer than three tasks give no range.
 
 - The agent can read this machine's other files. Its sandbox cuts the network, not reads.
   A run whose output names the clone the task came from is marked in its saved record.
-- Checking the network costs tokens: Claude Code asks its model once.
+- The checks before the first run cost a few tokens: Claude Code asks its model once, and Codex is asked for one word.
 - Neither agent's sandbox lets a command open a port on this machine, so an agent cannot run the tests that start a
   local server. AtKit's scoring runs them outside the sandbox.
 - In a large module, the existing tests can take hours for each run.
