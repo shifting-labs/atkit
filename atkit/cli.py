@@ -101,6 +101,9 @@ def compared(made):
     """An experiment's results as text: for each setup, the share of runs that solved their task with its range, and
     what else the runs did."""
     lines = [f"AtKit experiment {made['experiment']}, on {made['github']}: {made['tasks']} tasks pass the check, of {made['checked']} checked", ""]
+    if len(made["scored_by"]) > 1:
+        lines += [f"Its runs were scored by {len(made['scored_by'])} versions of AtKit ({', '.join(made['scored_by'])}), whose rules may differ: "
+                  f"atkit experiment rescore {made['experiment']} scores them all again under this one.", ""]
     rows = [("Setup", "Runs", "Solved", "Range", "Not built", "Regressed", "Removed tests", "Stopped", "Own tests", "Catch the bug", "Accept the fix",
              "Minutes", "Tokens in", "Tokens out", "Turns", "Calls")]
     for one in made["agents"]:
@@ -151,8 +154,9 @@ def main(argv=None):
     listing.add_argument("folder", nargs="?", type=Path, help="The folder to add, or to switch off or on: off, a folder switches off every source in it")
     listing.add_argument("--days", type=int, default=DAYS, help=f"Count the sessions changed in the last so many days (default: {DAYS})")
     trying = commands.add_parser("experiment", help="Compare agents on a repository's real merged pull requests")
-    trying.add_argument("action", choices=("new", "check", "run", "results"), help="new: make it and its tasks; check: keep the tasks whose tests prove "
-                        "their fix; run: run every agent on each task and score it; results: what each agent solved")
+    trying.add_argument("action", choices=("new", "check", "run", "rescore", "results"), help="new: make it and its tasks; check: keep the tasks whose tests "
+                        "prove their fix; run: run every setup on each task and score it; rescore: score the saved runs again under this AtKit, with no agent; "
+                        "results: what each setup solved")
     trying.add_argument("name", help="The experiment's name, a folder in AtKit's own")
     trying.add_argument("--repo", type=Path, help="new: the repository's clone on this machine")
     trying.add_argument("--github", help="new: the GitHub repository it came from, owner/name (default: from its upstream or origin remote)")
@@ -176,7 +180,10 @@ def main(argv=None):
             else:
                 # A stopped experiment stops what it started too: its builds and agents end with it.
                 signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-                experiments.go(args.name, args.action == "run")
+                if args.action == "rescore":
+                    experiments.rescore(args.name)
+                else:
+                    experiments.go(args.name, args.action == "run")
         except (ValueError, OSError) as wrong:
             parser.error(str(wrong))
         return 0

@@ -3074,6 +3074,24 @@ class TestExperiments(Made, unittest.TestCase):
         self.assertIn("Claude Code model-a  ", text)
         self.assertIn("100%", text)
         self.assertIn(" 1234568 ", cli.compared({**made, "agents": [{**claude_row, "input": 1234567.5}]}))  # the middle of two runs, whole
+        self.assertNotIn("versions of AtKit", text)
+        # Runs another AtKit scored are named in the results, and scored again from their saved changes, with no agent.
+        stale, empty = place / "runs" / "7" / "claude-code-model-a-1.json", place / "runs" / "7" / "codex-1.json"
+        old = json.loads(stale.read_text())
+        stale.write_text(json.dumps({**old, "scored_by": "0.0.1", "score": {**old["score"], "solved": False}}))  # an older rule's score
+        empty.write_text(json.dumps({**json.loads(empty.read_text()), "scored_by": None}))
+        made = experiments.results("demo")
+        self.assertEqual(made["scored_by"], ["0.0.1", "unknown"])
+        self.assertIn("scored by 2 versions of AtKit (0.0.1, unknown)", cli.compared(made))
+        before = (self.root / "agent.jsonl").read_text()
+        experiments.rescore("demo", tell=self.told.append)
+        self.assertEqual((self.root / "agent.jsonl").read_text(), before)  # no agent ran
+        again = json.loads(stale.read_text())
+        self.assertEqual((again["score"], again["scored_by"]), (old["score"], experiments.made_by()))
+        self.assertIn("Task 7: Claude Code model-a, run 1 solved it, where it was not before.", self.told)
+        self.assertEqual(json.loads(empty.read_text())["score"]["solved"], False)  # its saved change was empty
+        self.assertEqual(experiments.results("demo")["scored_by"], [experiments.made_by()])
+        self.assertEqual(list((self.root / "atkit" / "work" / "demo").iterdir()), [])
 
     def test_no_run_starts_where_an_agents_commands_reach_the_network_or_another_experiment_runs(self):
         self.made(tasks=1)

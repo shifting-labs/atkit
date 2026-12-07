@@ -11,6 +11,7 @@ atkit experiment new demo --repo /path/to/clone    # read the merged pull reques
 atkit experiment check demo                        # find the tasks that can be tested, with no agent
 atkit experiment run demo                          # run every setup on those tasks and score them
 atkit experiment results demo                      # the table of results
+atkit experiment rescore demo                      # score the saved runs again under this AtKit, with no agent
 ```
 
 `new` takes these options:
@@ -118,6 +119,11 @@ fix.
 | Minutes, tokens, turns, calls | the middle run's |
 
 The range is drawn by task. Fewer than three tasks give no range.
+
+Where an experiment's runs were scored by different versions of AtKit, whose rules may differ, `results` says so.
+`rescore` then scores each of those runs again from the change it saved, under the AtKit that runs it, with no agent
+and no tokens. It builds each task again at its start, and keeps the task's check and how its existing tests fared
+there.
 
 ## Known limits
 

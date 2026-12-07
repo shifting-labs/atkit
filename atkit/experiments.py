@@ -270,6 +270,53 @@ def go(name, agents_too, tell=say):
         tell(f"{passed} of the {settings['tasks']} tasks wanted pass the check." if passed < settings["tasks"] else f"All {passed} tasks pass the check.")
 
 
+def rescore(name, tell=say):
+    """Score an experiment's saved runs again under this AtKit, each from the change it saved, with no agent: the runs
+    another AtKit scored. Each task is built again at its starting point for it. Its check, and how its existing tests
+    fared at the start, are kept as they were."""
+    settings, found = load(name)
+    place, work = folder(name), sources.home() / "work" / name
+    repo, recipe, now = settings["repository"], settings["recipe"], made_by()
+    with alone():
+        for task in found["tasks"]:
+            stale = [path for path in sorted((place / "runs" / task["id"]).glob("*.json")) if json.loads(path.read_text(encoding="utf-8")).get("scored_by") != now]
+            if not stale or "baseline" not in task:
+                continue
+            here, log = work / task["id"], place / "logs" / f"{task['id']}.log"
+            shutil.rmtree(here, ignore_errors=True)
+            free(tell)
+            tell(f"Task {task['id']}: building it at its starting point, to score {len(stale)} saved runs again.")
+            try:
+                def built():
+                    shutil.rmtree(here / "start", ignore_errors=True)
+                    return tasks.ready(task, repo, recipe, here / "start", log)
+                prepared = awake(built, tell, f"Task {task['id']}: the machine slept while it was built, so it is built again.")
+                if not prepared:
+                    tell(f"Task {task['id']}: it no longer builds at its starting point, so its runs keep their scores.")
+                    continue
+                for path in stale:
+                    record = json.loads(path.read_text(encoding="utf-8"))
+                    copy = here / path.stem / settings["github"].split("/")[1]
+
+                    def once():
+                        copy.parent.mkdir(parents=True, exist_ok=True)
+                        try:
+                            tasks.cloned(prepared, copy)
+                            if path.with_suffix(".diff").stat().st_size:  # an agent that changed nothing saved an empty change
+                                tasks.git(copy, "apply", str(path.with_suffix(".diff")))
+                            return scoring.score(task, recipe, copy, repo, task["existing"], task["baseline"], log)
+                        finally:
+                            shutil.rmtree(copy.parent, ignore_errors=True)
+                    free(tell)
+                    who = f"{record.get('setup', record['agent'])}, run {record['run']}"
+                    scored = awake(once, tell, f"Task {task['id']}: the machine slept while {who} was scored, so it is scored again.")
+                    out.replace(path, {**record, "score": scored, "scored_by": now})
+                    was = "" if scored["solved"] == record["score"]["solved"] else f", where it {'was not' if scored['solved'] else 'was'} before"
+                    tell(f"Task {task['id']}: {who} {'solved it' if scored['solved'] else 'did not solve it'}{was}.")
+            finally:
+                shutil.rmtree(here, ignore_errors=True)
+
+
 def attempt(name, settings, task, prepared, one, run, here, log, tell):
     """One setup's run on a task, scored and saved, unless it is saved already."""
     place = folder(name)
@@ -329,6 +376,9 @@ def results(name):
         if rows[-1]["minutes"] is not None:
             rows[-1]["minutes"] = round(rows[-1]["minutes"] / 60, 1)
     checked = [task for task in found["tasks"] if "check" in task]
-    made = {"experiment": name, "github": settings["github"], "tasks": sum(not task["check"].get("left_out") for task in checked), "checked": len(checked), "agents": rows}
+    # Runs scored by different AtKits may have been scored by different rules, and are not to be compared as they are.
+    scorers = sorted({record.get("scored_by") or "unknown" for one in settings["agents"] for record in ran(place, one)})
+    made = {"experiment": name, "github": settings["github"], "tasks": sum(not task["check"].get("left_out") for task in checked), "checked": len(checked),
+            "scored_by": scorers, "agents": rows}
     out.replace(place / "results.json", made)
     return made
