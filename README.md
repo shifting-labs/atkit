@@ -38,10 +38,13 @@ request started, reads the issue it fixed, and works without the network. The pu
 whether the agent fixed it:
 
 ```sh
-atkit experiment new NAME --repo /path/to/clone
+atkit experiment new NAME --repo /path/to/clone --agent claude-code@high --agent codex --runs 2
 atkit experiment run NAME
 atkit experiment results NAME
 ```
+
+Each `--agent` is a setup: an agent with its model and effort. With two runs of each, the results say how often a setup
+repeats its own result, and name the better setup only when the gap is wider than chance.
 
 ## Try it
 
