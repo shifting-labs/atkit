@@ -101,8 +101,8 @@ def compared(made):
     """An experiment's results as text: for each setup, the share of runs that solved their task with its range, and
     what else the runs did."""
     lines = [f"AtKit experiment {made['experiment']}, on {made['github']}: {made['tasks']} tasks pass the check, of {made['checked']} checked", ""]
-    if len(made["scored_by"]) > 1:
-        lines += [f"Its runs were scored by {len(made['scored_by'])} versions of AtKit ({', '.join(made['scored_by'])}), whose rules may differ: "
+    if len(made["scored_by"]) > 1 or "unknown" in made["scored_by"]:
+        lines += [f"Its runs were not all scored by one known version of AtKit ({', '.join(made['scored_by'])}), and their rules may differ: "
                   f"atkit experiment rescore {made['experiment']} scores them all again under this one.", ""]
     rows = [("Setup", "Runs", "Solved", "Range", "Same result", "Not built", "Regressed", "Removed tests", "Stopped", "Own tests", "Catch the bug", "Accept the fix",
              "Minutes", "Tokens in", "Tokens out", "Turns", "Calls")]

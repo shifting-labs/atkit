@@ -3075,7 +3075,7 @@ class TestExperiments(Made, unittest.TestCase):
         self.assertIn("Claude Code model-a  ", text)
         self.assertIn("100%", text)
         self.assertIn(" 1234568 ", cli.compared({**made, "agents": [{**claude_row, "input": 1234567.5}]}))  # the middle of two runs, whole
-        self.assertNotIn("versions of AtKit", text)
+        self.assertNotIn("version of AtKit", text)
         # Runs another AtKit scored are named in the results, and scored again from their saved changes, with no agent.
         stale, empty = place / "runs" / "7" / "claude-code-model-a-1.json", place / "runs" / "7" / "codex-1.json"
         old = json.loads(stale.read_text())
@@ -3083,7 +3083,8 @@ class TestExperiments(Made, unittest.TestCase):
         empty.write_text(json.dumps({**json.loads(empty.read_text()), "scored_by": None}))
         made = experiments.results("demo")
         self.assertEqual(made["scored_by"], ["0.0.1", "unknown"])
-        self.assertIn("scored by 2 versions of AtKit (0.0.1, unknown)", cli.compared(made))
+        self.assertIn("not all scored by one known version of AtKit (0.0.1, unknown)", cli.compared(made))
+        self.assertIn("one known version of AtKit (unknown)", cli.compared({**made, "scored_by": ["unknown"]}))  # one that did not say which it was
         before = (self.root / "agent.jsonl").read_text()
         experiments.rescore("demo", tell=self.told.append)
         self.assertEqual((self.root / "agent.jsonl").read_text(), before)  # no agent ran
