@@ -1,10 +1,12 @@
 """Scoring: whether a run solved its task. After the agent stops, the pull request's tests go in over its change and run,
 with the existing tests of the modules the pull request touched, which are compared with a run at the starting point.
 A run solves its task when every test of the pull request that passes at the merge passes on its change too, and no
-existing test that passed at the starting point fails. The agent's own new tests run twice more: at the starting point,
+existing test that passed at the starting point fails; such a test that fails is run once more, and counts as failed only
+if it fails again. The agent's own new tests run twice more: at the starting point,
 where a good test fails because the bug is there, and at the merge, where a good test passes because the real fix is."""
 
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 
 from atkit import recipes, tasks
@@ -48,9 +50,19 @@ def score(task, recipe, copy, repo, files, before, log):
     removed = sum(tasks.is_test(path) and not (Path(copy) / path).exists() and path not in task["tests"] for path in changed)
     wanted = task["check"]["proves"] + task["check"]["holds"]
     tasks.overlay(copy, repo, task["merge"], task["tests"])
-    after = recipes.test(recipe, copy, sorted(set(task["tests"]) | set(files)), log)
+    tested = sorted(set(task["tests"]) | set(files))
+    after = recipes.test(recipe, copy, tested, log)
     if after is None:
         return {"built": False, "solved": False, "passed": 0, "of": len(wanted), "regressions": None, "removed": removed, "own": None}
+    # A test known to pass that fails here runs once more, and fails only if it fails again: one that waits on a timer or
+    # races can fail on a busy machine whatever the agent did.
+    # ponytail: its file is found by a name part equal to the file's stem; a runner that names tests otherwise gets no retry.
+    shaky = {name for name, state in (before or {}).items() if state == "passed"} | set(task["check"]["holds"])
+    shaky = {name for name in shaky - set(task["check"]["proves"]) if after.get(name) == "failed"}
+    if shaky:
+        parts = {part for name in shaky for part in re.split(r"[.$]", name)}
+        again = recipes.test(recipe, copy, [path for path in tested if PurePosixPath(path).stem in parts], log) or {}
+        after.update((name, "passed") for name in shaky if again.get(name) == "passed")
     passed = sum(after.get(name) == "passed" for name in wanted)
     ours = set(wanted)
     regressions = None if before is None else sorted(name for name, state in before.items() if state == "passed" and after.get(name) == "failed"

@@ -2885,7 +2885,12 @@ class TestScoring(Made, unittest.TestCase):
         # One of the pull request's own tests that fails counts in "passed", not again as a regression.
         zero = self.scored({"app.py": "def add(a, b):\n    return a + b + (a == b == 0)\n"})
         self.assertEqual((zero["solved"], zero["passed"], zero["regressions"]), (False, 1, []))
-        broken = self.scored({"app.py": "def add(a, b) return\n"})
+        # Tests known to pass that fail once and pass when run again are taken as passing.
+        shaky = self.scored({"app.py": "import pathlib\n\ndef add(a, b):\n    tried = pathlib.Path(f'tried-{a}-{b}')\n"
+                                       "    if (a, b) in ((0, 0), (2, 0)) and not tried.exists():\n        tried.write_text('')\n        return 1\n"
+                                       "    return a + b\n"})
+        self.assertEqual((shaky["solved"], shaky["passed"], shaky["regressions"]), (True, 2, []))
+        broken =self.scored({"app.py": "def add(a, b) return\n"})
         self.assertEqual(broken, {"built": False, "solved": False, "passed": 0, "of": 2, "regressions": None, "removed": 0, "own": None})
         # A careless fix whose broken test the agent removed: the test cannot fail, and its removal is counted.
         self.runs += 1

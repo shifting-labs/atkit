@@ -82,7 +82,9 @@ For example, where your repository needs a Java other than the one this machine 
 
 AtKit copies the pull request's tests onto the agent's change and runs them. A run **solved** the task when every test
 that proves or holds passes, and no other existing test that passed at the start fails. The existing tests are all the
-tests in the modules the pull request changed. AtKit also counts the runs that deleted a test file.
+tests in the modules the pull request changed. A test that passed before and fails on the agent's change runs once more,
+and counts as failed only if it fails again, since a test that waits on a timer can fail on a busy machine. AtKit also
+counts the runs that deleted a test file.
 
 The agent's own new tests are run twice more: at the start, where they should fail, since the bug is still there,
 and with the real fix, where they should pass. Those two counts say whether its tests catch the bug and accept the real
@@ -117,3 +119,7 @@ The range is drawn by task. Fewer than three tasks give no range.
 - Tests are read only from JUnit XML.
 - An agent's own tests are found by their file names and folders.
 - The classes below an abstract test class are found through Java's `extends`, in its own module only.
+- A test that fails is run once more only where its name holds its file's name, as a Java class's or a pytest file's
+  does.
+- A pull request's test that calls code the fix adds does not build at the start. In Java that stops every test of the
+  module, so the task is left out.
