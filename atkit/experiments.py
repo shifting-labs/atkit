@@ -11,6 +11,7 @@ from importlib import metadata
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shutil
 import statistics
@@ -345,6 +346,22 @@ def attempt(name, settings, task, prepared, one, run, here, log, tell):
     tell(f"Task {task['id']}: {one['name']} {'solved it' if scored['solved'] else 'did not solve it'}.")
 
 
+def gap(first, second):
+    """How many points more of their tasks the first setup solved than the second, on the tasks both ran, from each
+    one's {task: [solved, runs]}, as (points, low, high). The range says where the gap could lie had other tasks come:
+    whole tasks are drawn again with replacement, each task's two results together, since both setups met the same
+    task. Fewer than three tasks give no range, and no task gives no gap."""
+    both = sorted(set(first) & set(second))
+    if not both:
+        return None, None, None
+    shares = [first[task][0] / first[task][1] - second[task][0] / second[task][1] for task in both]
+    if len(shares) < 3:
+        return 100 * statistics.fmean(shares), None, None
+    rng = random.Random(kept.SEED)
+    draws = sorted(100 * statistics.fmean(rng.choices(shares, k=len(shares))) for _ in range(kept.DRAWS))
+    return 100 * statistics.fmean(shares), draws[int(0.025 * kept.DRAWS)], draws[int(0.975 * kept.DRAWS) - 1]
+
+
 def middle(numbers):
     known = [number for number in numbers if number is not None]
     return statistics.median(known) if known else None
@@ -353,9 +370,11 @@ def middle(numbers):
 def results(name):
     """Each setup's results: its runs, the share it solved with its range, drawn by task, and beside it the runs whose
     change did not build, that broke an existing test, or that the time limit stopped, what its own tests did, and the
-    middle of its minutes, tokens, turns and tool calls."""
+    middle of its minutes, tokens, turns and tool calls. Where a task has more than one run of a setup, how often they
+    all ended alike. Then, for each pair of setups, the gap in their solved shares with its range, and which solved more:
+    the one the whole range favours, or "not clear"."""
     settings, found = load(name)
-    place, rows = folder(name), []
+    place, rows, solved = folder(name), [], {}
     for one in settings["agents"]:
         records = ran(place, one)
         by_task = {}
@@ -364,8 +383,11 @@ def results(name):
             pair[0] += record["score"]["solved"]
             pair[1] += 1
         scores = [record["score"] for record in records]
+        solved[one["name"]] = by_task
+        repeated = [pair for pair in by_task.values() if pair[1] > 1]
         rows.append({"setup": one["name"], "agent": one["agent"], "model": one["model"], "effort": one["effort"], "runs": len(records), "tasks": len(by_task),
                      "solved": out.ranged(kept.ranged(list(by_task.values())), len(records)),
+                     "same": {"tasks": sum(pair[0] in (0, pair[1]) for pair in repeated), "of": len(repeated)} if repeated else None,
                      "not_built": sum(not score["built"] for score in scores), "regressed": sum(bool(score["regressions"]) for score in scores),
                      "removed_tests": sum(score.get("removed", 0) > 0 for score in scores), "stopped": sum(record["stopped"] for record in records),
                      "own_tests": sum(bool(score["own"] and score["own"]["new"]) for score in scores),
@@ -379,6 +401,12 @@ def results(name):
     # Runs scored by different AtKits may have been scored by different rules, and are not to be compared as they are.
     scorers = sorted({record.get("scored_by") or "unknown" for one in settings["agents"] for record in ran(place, one)})
     made = {"experiment": name, "github": settings["github"], "tasks": sum(not task["check"].get("left_out") for task in checked), "checked": len(checked),
-            "scored_by": scorers, "agents": rows}
+            "scored_by": scorers, "agents": rows, "gaps": []}
+    names = [one["name"] for one in settings["agents"]]
+    for at, first in enumerate(names):
+        for second in names[at + 1:]:
+            points, low, high = gap(solved[first], solved[second])
+            made["gaps"].append({"first": first, "second": second, **out.ranged((points, low, high), len(set(solved[first]) & set(solved[second]))),
+                                 "more": first if low is not None and low > 0 else second if high is not None and high < 0 else None})
     out.replace(place / "results.json", made)
     return made

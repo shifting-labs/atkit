@@ -109,6 +109,7 @@ fix.
 | Column | What it counts |
 | --- | --- |
 | Solved, Range | the share of runs that solved their task, and the range it could lie in had other tasks come |
+| Same result | of the tasks run more than once, those where every run ended alike |
 | Not built | runs whose change did not build |
 | Regressed | runs that broke an existing test other than the pull request's own |
 | Removed tests | runs that deleted a test file |
@@ -119,6 +120,12 @@ fix.
 | Minutes, tokens, turns, calls | the middle run's |
 
 The range is drawn by task. Fewer than three tasks give no range.
+
+Below the table, one line for each pair of setups gives the gap in their solved shares on the tasks both ran, in
+points, with its range. The range is drawn by task, with each task's two results kept together, since both setups
+met the same task. The line names the setup that solved more only where the whole range lies on one side of zero, and
+otherwise says it is not clear. An agent does not do the same thing twice, so run each setup at least twice with
+`--runs 2` to see how often it repeats its own result.
 
 Where an experiment's runs were scored by different versions of AtKit, whose rules may differ, `results` says so.
 `rescore` then scores each of those runs again from the change it saved, under the AtKit that runs it, with no agent

@@ -3064,8 +3064,9 @@ class TestExperiments(Made, unittest.TestCase):
         made = experiments.results("demo")
         self.assertEqual((made["tasks"], made["checked"]), (1, 3))
         codex_row = next(one for one in made["agents"] if one["agent"] == "Codex")
-        self.assertEqual({key: codex_row[key] for key in ("runs", "tasks", "solved", "not_built", "regressed", "stopped", "own_tests", "own_catch", "own_accept", "input", "calls")},
-                         {"runs": 1, "tasks": 1, "solved": {"value": 0.0, "low": None, "high": None, "out_of": 1}, "not_built": 0, "regressed": 0, "stopped": 0,
+        self.assertEqual({key: codex_row[key] for key in ("runs", "tasks", "solved", "same", "not_built", "regressed", "stopped", "own_tests", "own_catch", "own_accept", "input",
+                                                          "calls")},
+                         {"runs": 1, "tasks": 1, "solved": {"value": 0.0, "low": None, "high": None, "out_of": 1}, "same": None, "not_built": 0, "regressed": 0, "stopped": 0,
                           "own_tests": 0, "own_catch": 0, "own_accept": 0, "input": 0, "calls": 0})
         claude_row = next(one for one in made["agents"] if one["agent"] == "Claude Code")
         self.assertEqual((claude_row["solved"]["value"], claude_row["own_tests"], claude_row["own_catch"], claude_row["own_accept"]), (100.0, 1, 1, 1))
@@ -3145,6 +3146,39 @@ class TestExperiments(Made, unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
                 cli.main(argv)
             self.assertIn(words, said.getvalue())
+
+    def test_results_say_how_often_a_setup_repeats_itself_and_which_setup_solved_more(self):
+        place = self.made()
+
+        def record(task, setup, run, solved):
+            path = place / "runs" / task / f"{experiments.slug(setup)}-{run}.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"task": task, "setup": setup, "run": run, "stopped": False, "seconds": 60, "input": 1, "output": 1, "turns": 1, "calls": 1,
+                                        "scored_by": "x", "score": {"built": True, "solved": solved, "regressions": [], "removed": 0, "own": None}}))
+        for task in ("1", "2", "3", "4"):
+            for run in (1, 2):
+                record(task, "Claude Code model-a", run, True)
+                record(task, "Codex", run, task == "4" and run == 1)
+        made = experiments.results("demo")
+        rows = {one["setup"]: one for one in made["agents"]}
+        self.assertEqual((rows["Claude Code model-a"]["same"], rows["Codex"]["same"]), ({"tasks": 4, "of": 4}, {"tasks": 3, "of": 4}))
+        [between] = made["gaps"]
+        self.assertEqual({key: between[key] for key in ("first", "second", "value", "out_of", "more")},
+                         {"first": "Codex", "second": "Claude Code model-a", "value": -87.5, "out_of": 4, "more": "Claude Code model-a"})
+        self.assertLess(between["high"], 0)
+        text = cli.compared(made)
+        self.assertIn("Codex against Claude Code model-a: -88 points (-100 to ", text)
+        self.assertIn("on the 4 tasks both ran, so Claude Code model-a solved more.", text)
+        self.assertRegex(text, r"Codex +8 +12% +0 to 38 +3 of 4")
+        # Setups that did alike are not told apart.
+        for task in ("1", "2", "3", "4"):
+            for run in (1, 2):
+                record(task, "Codex", run, True)
+        [between] = experiments.results("demo")["gaps"]
+        self.assertEqual((between["value"], between["more"]), (0.0, None))
+        self.assertIn("so it is not clear which solved more.", cli.compared(experiments.results("demo")))
+        self.assertEqual(experiments.gap({"a": [1, 1]}, {"b": [1, 1]}), (None, None, None))  # no task both ran
+        self.assertEqual(experiments.gap({"a": [1, 1], "b": [0, 1]}, {"a": [0, 1], "b": [0, 1]}), (50.0, None, None))  # too few tasks for a range
 
     def test_a_setup_is_written_as_its_agent_model_and_effort(self):
         for text, expected in (("claude-code@high", ("Claude Code", None, "high")), ("Codex=model-c", ("Codex", "model-c", None)),

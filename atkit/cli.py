@@ -104,18 +104,26 @@ def compared(made):
     if len(made["scored_by"]) > 1:
         lines += [f"Its runs were scored by {len(made['scored_by'])} versions of AtKit ({', '.join(made['scored_by'])}), whose rules may differ: "
                   f"atkit experiment rescore {made['experiment']} scores them all again under this one.", ""]
-    rows = [("Setup", "Runs", "Solved", "Range", "Not built", "Regressed", "Removed tests", "Stopped", "Own tests", "Catch the bug", "Accept the fix",
+    rows = [("Setup", "Runs", "Solved", "Range", "Same result", "Not built", "Regressed", "Removed tests", "Stopped", "Own tests", "Catch the bug", "Accept the fix",
              "Minutes", "Tokens in", "Tokens out", "Turns", "Calls")]
     for one in made["agents"]:
         share = one["solved"]
         rows.append((one["setup"], str(one["runs"]), "" if share["value"] is None else f"{share['value']:.0f}%",
-                     "" if share["low"] is None else f"{share['low']:.0f} to {share['high']:.0f}", *(str(one[key]) for key in (
+                     "" if share["low"] is None else f"{share['low']:.0f} to {share['high']:.0f}", "" if one["same"] is None else f"{one['same']['tasks']} of {one['same']['of']}",
+                     *(str(one[key]) for key in (
                          "not_built", "regressed", "removed_tests", "stopped", "own_tests", "own_catch", "own_accept")),
                      *("" if one[key] is None else f"{one[key]:g}" if key == "minutes" else str(round(one[key])) for key in ("minutes", "input", "output", "turns", "calls"))))
     widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]))]
     lines += ["  ".join([row[0].ljust(widths[0])] + [cell.rjust(width) for cell, width in zip(row[1:], widths[1:])]) for row in rows]
     lines += ["", "Minutes, tokens, turns and calls are the middle run's. Own tests are the runs that added tests; of those, the runs whose new tests "
-              "fail before the fix, and whose new tests all pass with the real fix."]
+              "fail before the fix, and whose new tests all pass with the real fix. Same result counts the tasks run more than once where every run "
+              "ended alike."]
+    lines += [""] if any(one["value"] is not None for one in made["gaps"]) else []
+    for one in made["gaps"]:
+        if one["value"] is not None:
+            spread = f" ({one['low']:+.0f} to {one['high']:+.0f})" if one["low"] is not None else " (too few tasks for a range)"
+            lines.append(f"{one['first']} against {one['second']}: {one['value']:+.0f} points{spread} on the {one['out_of']} tasks both ran, "
+                         + (f"so {one['more']} solved more." if one["more"] else "so it is not clear which solved more."))
     return "\n".join(lines)
 
 
