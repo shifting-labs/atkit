@@ -4,9 +4,10 @@ left out, and the repository's own instructions to agents stay, as they would fo
 sandbox with no network, writing only in the copy, and its web tools are off: only the agent itself reaches its model.
 Its session is not saved, so AtKit's measure of the person's own work never reads an experiment's run."""
 
+import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shlex
 import shutil
@@ -26,6 +27,8 @@ UNUSED = ("apps", "browser_use", "browser_use_external", "browser_use_full_cdp_a
 # that session, which no one watches. The person's own ways to reach a model stay.
 SESSION = ("CLAUDECODE", "CLAUDE_CODE_", "CLAUDE_AGENT_SDK_", "CLAUDE_PID", "CLAUDE_EFFORT", "CLAUDE_PREVIEW_", "MCP_")
 KEPT = ("CLAUDE_CODE_USE_", "CLAUDE_CODE_OAUTH_TOKEN")
+# The files that tell an agent how to work in a repository, wherever they are: these names, and what is in these folders.
+GUIDES, GUIDE_FOLDERS = {"CLAUDE.md", "AGENTS.md", "AGENTS.override.md"}, {".claude", ".agents", ".codex"}
 # A command that writes "reached" to a file where it reaches the network, and "blocked" where it cannot.
 PROBE = ("import socket\ntry:\n    socket.create_connection(('github.com', 443), 10)\n    found = 'reached'\nexcept OSError:\n    found = 'blocked'\n"
          "open('atkit-probe.txt', 'w').write(found)\n")
@@ -65,11 +68,13 @@ TOOLS = "Task,Bash,Read,Edit,Write,NotebookEdit,Monitor,TaskStop"  # Claude Code
 
 
 def claude_usage(lines):
-    """Claude Code's tokens, turns and tool calls, from the events it printed: {"input", "cached", "output", "turns",
-    "calls"}. The input counts what was read from and written to the cache too, as Codex's does."""
-    used, seen = {"input": 0, "cached": 0, "output": 0, "turns": None, "calls": 0}, set()
+    """Claude Code's tokens, turns and tool calls, and the model it named, from the events it printed: {"input",
+    "cached", "output", "turns", "calls", "model_used"}. The input counts what was read from and written to the cache too, as Codex's does."""
+    used, seen = {"input": 0, "cached": 0, "output": 0, "turns": None, "calls": 0, "model_used": None}, set()
     for event in lines:
-        if event.get("type") == "assistant" and isinstance(event.get("message"), dict) and isinstance(event["message"].get("content"), list):
+        if event.get("type") == "system" and event.get("subtype") == "init" and isinstance(event.get("model"), str):
+            used["model_used"] = event["model"]
+        elif event.get("type") == "assistant" and isinstance(event.get("message"), dict) and isinstance(event["message"].get("content"), list):
             for block in event["message"]["content"]:
                 if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("id") not in seen:
                     seen.add(block.get("id"))
@@ -106,9 +111,11 @@ def codex(model=None, effort=None):
 
 
 def codex_usage(lines):
-    """Codex's tokens and tool calls, from the events it printed: {"input", "cached", "output", "turns", "calls"}. Codex
-    counts the cached input within the input. It does not say how many turns it took."""
-    used = {"input": 0, "cached": 0, "output": 0, "turns": None, "calls": 0}
+    """Codex's tokens and tool calls, from the events it printed: {"input", "cached", "output", "turns", "calls",
+    "model_used"}. Codex
+    counts the cached input within the input. It does not say how many turns it took, nor which model it used: its
+    version says which model is its default."""
+    used = {"input": 0, "cached": 0, "output": 0, "turns": None, "calls": 0, "model_used": None}
     for event in lines:
         if event.get("type") == "turn.completed" and isinstance(event.get("usage"), dict):
             for name, field in (("input", "input_tokens"), ("cached", "cached_input_tokens"), ("output", "output_tokens")):
@@ -166,6 +173,26 @@ def codex_ready(folder, model=None, effort=None, limit=300):
     except (TypeError, ValueError, KeyError):
         pass
     return (said or done.stderr.strip() or f"codex ended with exit code {done.returncode}")[-300:]
+
+
+def version(argv):
+    """What an agent's command line says its version is, or None."""
+    try:
+        said = subprocess.run([argv[0], "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return said or None
+
+
+def harness(repo, commit):
+    """The files of a commit in a repository that tell an agent how to work, as {"files", "fingerprint"}. The
+    fingerprint changes when any of them does, and is None where there is none.
+    ponytail: one set for every agent, so a file only Codex reads changes Claude Code's fingerprint too."""
+    listed = (line.partition("\t") for line in tasks.git(repo, "ls-tree", "-r", "-z", "--full-tree", commit).split("\0") if line)
+    found = sorted((path, about.split()[2]) for about, _, path in listed
+                   if PurePosixPath(path).name in GUIDES or GUIDE_FOLDERS & set(PurePosixPath(path).parts[:-1]))
+    return {"files": [path for path, _ in found],
+            "fingerprint": hashlib.sha256("".join(f"{blob} {path}\n" for path, blob in found).encode()).hexdigest()[:12] if found else None}
 
 
 def probed(folder):

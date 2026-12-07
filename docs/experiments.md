@@ -84,6 +84,10 @@ For example, where your repository needs a Java other than the one this machine 
 - **The sandbox:** each agent runs in its own sandbox, where its commands cannot reach the network. Its web tools are
   off. Before the first run, AtKit checks that a command run by each agent cannot reach GitHub, and stops if one can.
 - **The limit:** a run stops at its time limit. AtKit records its minutes, tokens, turns and tool calls.
+- **What made it:** each run's record names its setup, the agent's version, the model the agent says it used, and the
+  AtKit that ran and scored it. It lists the files that tell an agent how to work in the repository at the start, such
+  as CLAUDE.md, AGENTS.md and what is in `.claude`, `.agents` and `.codex`, with a fingerprint that changes when any
+  of them does.
 
 ## Scoring
 

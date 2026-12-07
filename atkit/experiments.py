@@ -6,6 +6,8 @@ experiment that was stopped goes on from where it was."""
 
 from collections import Counter
 from contextlib import contextmanager
+from functools import cache
+from importlib import metadata
 import json
 import os
 from pathlib import Path
@@ -179,6 +181,23 @@ def awake(work, tell, said):
         tell(said)
 
 
+@cache
+def made_by():
+    """This AtKit: its version, and where it runs from a source checkout, the commit, marked dirty where its files have
+    changed since. Read once, as the code that runs was read once."""
+    try:
+        number = metadata.version("agent-test-kit")
+    except metadata.PackageNotFoundError:
+        number = "unknown"
+    here = Path(__file__).resolve().parent.parent
+    failed, top = kept.git(here, "rev-parse", "--show-toplevel")
+    if not failed and Path(top.strip()).resolve() == here:
+        failed, commit = kept.git(here, "describe", "--always", "--dirty", "--abbrev=10")
+        if not failed:
+            return f"{number} at {commit.strip()}"
+    return number
+
+
 def checked_network(agent, model, effort, place, tell):
     """Prove that an agent's commands cannot reach the network, as a run has them, and that it runs with this model and
     effort, or raise ValueError: an agent that ignores an effort, or fails on one, would make every run say nothing."""
@@ -202,6 +221,7 @@ def go(name, agents_too, tell=say):
     settings, found = load(name)
     place, work = folder(name), sources.home() / "work" / name
     repo, recipe = settings["repository"], settings["recipe"]
+    made_by()  # before any work, while the files read are the code that runs
     with alone():
         if agents_too:
             for agent, model, effort in dict.fromkeys((one["agent"], one["model"], one["effort"]) for one in settings["agents"]):
@@ -261,6 +281,7 @@ def attempt(name, settings, task, prepared, one, run, here, log, tell):
     if not argv:
         raise ValueError(f"{one['agent']} is not installed on this machine")
     free(tell)
+    made = {"agent_version": runs.version(argv), "harness": runs.harness(settings["repository"], task["start"]), "ran_by": made_by(), "scored_by": made_by()}
     tell(f"Task {task['id']}: {one['name']}, run {run}, for up to {settings['limit']} minutes.")
     copy = here / f"{slug(one['name'])}-{run}" / settings["github"].split("/")[1]
 
@@ -273,7 +294,7 @@ def attempt(name, settings, task, prepared, one, run, here, log, tell):
             shutil.rmtree(copy.parent, ignore_errors=True)
     measured, scored = awake(once, tell, f"Task {task['id']}: the machine slept during {one['name']}'s run or its scoring, so it runs again.")
     out.replace(saved, {"task": task["id"], "setup": one["name"], "agent": one["agent"], "model": one["model"], "effort": one["effort"], "run": run,
-                        "limit": settings["limit"], **measured, "score": scored})
+                        "limit": settings["limit"], **made, **measured, "score": scored})
     tell(f"Task {task['id']}: {one['name']} {'solved it' if scored['solved'] else 'did not solve it'}.")
 
 

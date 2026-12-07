@@ -2682,6 +2682,9 @@ if sys.argv[1:2] == ["sandbox"]:
     if os.environ.get("ATKIT_TEST_PROBE"):
         open("atkit-probe.txt", "w").write(os.environ["ATKIT_TEST_PROBE"])
     sys.exit(0)
+if "--version" in sys.argv:
+    print("9.9.9 (stand-in)")
+    sys.exit(0)
 if "--help" in sys.argv:
     print("  --effort <level>   Effort level for the current session\\n                     (low, medium, high, xhigh, max)")
     sys.exit(0)
@@ -2741,8 +2744,8 @@ class TestRuns(Made, unittest.TestCase):
         kept = self.root / "runs" / "7" / "codex"
         made = runs.run([str(self.agent)], runs.codex_usage, self.task, self.prepared, self.root / "work" / "7" / "codex-1", kept, self.RECIPE, env=runs.CLAUDE_ENV,
                         source=self.repo)
-        self.assertEqual({key: made[key] for key in ("stopped", "exit", "input", "cached", "output", "turns", "calls", "files", "source_named")},
-                         {"stopped": False, "exit": 0, "input": 100, "cached": 60, "output": 7, "turns": None, "calls": 2, "files": 2, "source_named": False})
+        self.assertEqual({key: made[key] for key in ("stopped", "exit", "input", "cached", "output", "turns", "calls", "model_used", "files", "source_named")},
+                         {"stopped": False, "exit": 0, "input": 100, "cached": 60, "output": 7, "turns": None, "calls": 2, "model_used": None, "files": 2, "source_named": False})
         self.assertLess(made["seconds"], 30)
         (call,) = self.calls()
         self.assertEqual((call["session"], call["memory"]), (None, "1"))  # it joins no agent session that started AtKit
@@ -2812,13 +2815,25 @@ class TestRuns(Made, unittest.TestCase):
         self.assertEqual(runs.CLAUDE_ENV, {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"})
 
     def test_claude_codes_tokens_turns_and_calls_come_from_its_events(self):
-        used = [{"type": "system", "subtype": "init"},
+        used = [{"type": "system", "subtype": "init", "model": "model-a"},
                 {"type": "assistant", "message": {"id": "m1", "content": [{"type": "text", "text": "x"}, {"type": "tool_use", "id": "t1"}]}},
                 {"type": "assistant", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "t1"}, {"type": "tool_use", "id": "t2"}]}},
                 {"type": "assistant", "message": "not a message"},
                 {"type": "result", "num_turns": 3, "usage": {"input_tokens": 10, "cache_read_input_tokens": 50, "cache_creation_input_tokens": 5, "output_tokens": 9}}]
-        self.assertEqual(runs.claude_usage(used), {"input": 65, "cached": 50, "output": 9, "turns": 3, "calls": 2})
-        self.assertEqual(runs.claude_usage([]), {"input": 0, "cached": 0, "output": 0, "turns": None, "calls": 0})
+        self.assertEqual(runs.claude_usage(used), {"input": 65, "cached": 50, "output": 9, "turns": 3, "calls": 2, "model_used": "model-a"})
+        self.assertEqual(runs.claude_usage([]), {"input": 0, "cached": 0, "output": 0, "turns": None, "calls": 0, "model_used": None})
+
+    def test_the_files_that_tell_an_agent_how_to_work_are_listed_with_a_fingerprint(self):
+        self.assertEqual(runs.harness(self.repo, self.base), {"files": [], "fingerprint": None})
+        first = self.commit({"CLAUDE.md": "Run the tests.", "core/AGENTS.md": "Be brief.", ".claude/skills/x/SKILL.md": "x", "notes/.codex/config.toml": "",
+                             "docs/CLAUDE.md.txt": "not a guide"})
+        found = runs.harness(self.repo, first)
+        self.assertEqual(found["files"], [".claude/skills/x/SKILL.md", "CLAUDE.md", "core/AGENTS.md", "notes/.codex/config.toml"])
+        self.assertEqual(runs.harness(self.repo, self.commit({"docs/readme.md": "other"}))["fingerprint"], found["fingerprint"])  # other files leave it
+        self.assertNotEqual(runs.harness(self.repo, self.commit({"CLAUDE.md": "Run every test."}))["fingerprint"], found["fingerprint"])
+        with mock.patch.dict(os.environ, {"PATH": str(self.root / "bin")}):
+            self.assertEqual(runs.version(runs.codex()), "9.9.9 (stand-in)")
+        self.assertIsNone(runs.version([str(self.root / "nothing")]))
 
     def test_a_run_leaves_out_what_an_agent_session_that_started_atkit_set(self):
         environ = {"PATH": "/bin", "CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s", "CLAUDE_CODE_MESSAGING_SOCKET": "/s", "CLAUDE_AGENT_SDK_VERSION": "1",
@@ -3027,6 +3042,11 @@ class TestExperiments(Made, unittest.TestCase):
         self.assertEqual({key: record[key] for key in ("task", "setup", "agent", "model", "effort", "run", "limit", "stopped", "source_named")},
                          {"task": "7", "setup": "Claude Code model-a", "agent": "Claude Code", "model": "model-a", "effort": None, "run": 1, "limit": 45, "stopped": False,
                           "source_named": False})
+        # What made the run: the agent's version, its harness at the task's start, and this AtKit, which ran and scored it.
+        self.assertEqual({key: record[key] for key in ("agent_version", "harness", "ran_by", "scored_by", "model_used")},
+                         {"agent_version": "9.9.9 (stand-in)", "harness": {"files": [], "fingerprint": None}, "ran_by": experiments.made_by(),
+                          "scored_by": experiments.made_by(), "model_used": None})
+        self.assertRegex(experiments.made_by(), r"^\d+\.\d+\.\d+( at [0-9a-f]+(-dirty)?)?$")
         self.assertEqual(record["score"], {"built": True, "solved": True, "passed": 2, "of": 2, "regressions": [], "removed": 0,
                                            "own": {"files": 1, "new": 1, "fail_at_start": 1, "pass_at_merge": 1}})
         called = [json.loads(line) for line in (self.root / "agent.jsonl").read_text().splitlines()]
