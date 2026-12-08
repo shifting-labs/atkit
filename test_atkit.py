@@ -24,7 +24,7 @@ import urllib.error
 import urllib.request
 
 import atkit
-from atkit import claude_code, cli, codex, events, experiments, judge, kept, lanes, out, page, recipes, runs, scoring, sources, stages, tasks, writer
+from atkit import claude_code, cli, codex, events, experiments, judge, kept, lanes, marking, out, page, recipes, runs, scoring, sources, stages, tasks, writer
 
 # No test reads this machine's own Codex logs or AtKit's own folder: a test that wants some makes its own.
 os.environ["CODEX_HOME"] = str(Path(__file__).with_name("no codex here"))
@@ -3117,6 +3117,17 @@ class TestReviewRuns(Reviewed, unittest.TestCase):
         busy = mock.patch.object(experiments, "BUSY", 10 ** 6)  # the machine counts as free
         busy.start()
         self.addCleanup(busy.stop)
+        self.asked = []
+
+        def ask(question):  # a judge for whom each review's first comment raises Alice's point, and nothing else counts
+            self.asked.append(question)
+            first = re.search(r'<comment number="1"[^>]*>(.*?)</comment>', question, re.DOTALL)
+            if "<point>" in question:
+                return json.dumps({"raised": [{"comment": 1, "quote": first[1]}] if first and "double?" in question else []})
+            return '{"backed": false, "quote": ""}'
+        judging = mock.patch.object(experiments, "judges", lambda: [lanes.Lane("Stand-in", "Nobody", ask)])
+        judging.start()
+        self.addCleanup(judging.stop)
         (self.root / "reviewer.py").write_text(REVIEWER)
         self.house = [sys.executable, str(self.root / "reviewer.py")]
         settings = experiments.new("rev", self.repo, "owner/name", "2026-09-01", gh=str(self.gh), agents=[{"agent": "Codex"}], tell=lambda words: None, review=True,
@@ -3140,8 +3151,13 @@ class TestReviewRuns(Reviewed, unittest.TestCase):
                                            "dropped": 1, "usage": {}})
         # The change it left is counted and thrown away; its tokens are its own events'.
         self.assertEqual((codex["unread"], codex["files"], codex["input"], codex["output"], codex["agent"]), (None, 1, 50, 5, "Codex"))
-        # Task 23 starts elsewhere, so that same review is not of its start.
-        self.assertEqual((self.saved("23", "codex-1")["review"], self.saved("23", "codex-1")["unread"]), (None, f"its review is of {self.first[:12]}, not of the start"))
+        # The judge marked it: its first comment raises Alice's point, nothing raises Carol's, and no later change backs the other.
+        self.assertEqual(codex["score"], {"points": [[1], []], "backed": [], "comments": 2, "judge": "Stand-in", "not_known": 0})
+        self.assertEqual(codex["scored_by"], experiments.made_by())
+        # Task 23 starts elsewhere, so that same review is not of its start, and raises nothing.
+        unread = self.saved("23", "codex-1")
+        self.assertEqual((unread["review"], unread["unread"]), (None, f"its review is of {self.first[:12]}, not of the start"))
+        self.assertEqual(unread["score"], {"points": [[]], "backed": [], "comments": 0, "judge": None, "not_known": 0})
         briefs = self.briefs()
         self.assertEqual(len(briefs), 2)
         self.assertIn(f"git diff {self.base} {self.first}", briefs[0])
@@ -3155,7 +3171,8 @@ class TestReviewRuns(Reviewed, unittest.TestCase):
         self.assertTrue(said["out"].endswith(os.path.join(".atkit", "review.json")))
         self.assertEqual((house["review"]["comments"], house["review"]["dropped"], house["input"], house["output"], house["command"], house["agent_version"]),
                          ([{"path": "app.py", "start_line": 6, "line": 6, "side": "RIGHT", "body": "call it double"}], 2, 900, 40, self.house, None))
-        self.assertIn("Task 21: house wrote 1 comments.", told)
+        self.assertIn("Task 21: house wrote 1 comments, which raise 1 of its 2 points.", told)
+        self.assertEqual(self.saved("23", "house-1")["score"]["points"], [[]])  # its comment is on another file than task 23's point
         # Run again, it finds every review saved and runs nothing, but a review that went missing runs again.
         (self.place / "runs" / "21" / "house-1.json").unlink()
         experiments.go("rev", True, tell=told.append)
@@ -3165,6 +3182,19 @@ class TestReviewRuns(Reviewed, unittest.TestCase):
         self.assertEqual(told[-1], "The 2 tasks of a review experiment were checked when it was made.")
         with self.assertRaisesRegex(ValueError, "cannot score reviews yet"):
             experiments.results("rev")
+
+    def test_saved_reviews_are_marked_again_under_another_atkit_with_no_reviewer(self):
+        experiments.go("rev", True, tell=lambda words: None)
+        path = self.place / "runs" / "21" / "codex-1.json"
+        record = json.loads(path.read_text())
+        path.write_text(json.dumps({**record, "score": None, "scored_by": "0.0.1 at 0000000000"}))
+        self.asked.clear()
+        briefs, told = len(self.briefs()), []
+        experiments.rescore("rev", tell=told.append)
+        self.assertEqual(json.loads(path.read_text()), record)
+        self.assertEqual(told, ["Task 21: Codex, run 1, is marked again."])
+        self.assertEqual(len(self.briefs()), briefs)  # no reviewer ran
+        self.assertEqual(len(self.asked), 3)  # its two points, and its comment that raised none, on a file the author changed later
 
     def test_a_task_that_does_not_build_is_still_reviewed(self):
         path = self.place / "experiment.json"
@@ -3187,6 +3217,75 @@ class TestReviewRuns(Reviewed, unittest.TestCase):
         self.assertEqual(runs.review(self.root / "copy", task["start"]), (None, "its review is not JSON"))
         (self.root / "copy" / ".atkit" / "review.json").write_text(json.dumps({"commit_id": task["start"], "comments": "none"}))
         self.assertEqual(runs.review(self.root / "copy", task["start"]), (None, "its review is not in GitHub's shape"))
+
+
+class TestMarking(Reviewed, unittest.TestCase):
+    """The judge marks a review against its task's key, through a stand-in lane that answers as a model would."""
+
+    def setUp(self):
+        super().setUp()
+        self.task = self.reviewed()[0][0]
+        self.heads = self.root / "heads.git"
+        self.review = {"comments": [{"path": "app.py", "start_line": 5, "line": 6, "side": "RIGHT", "body": "name it double"},
+                                    {"path": "app.py", "start_line": None, "line": None, "side": "RIGHT", "body": "a whole file"},
+                                    {"path": "util.py", "start_line": 1, "line": 1, "side": "RIGHT", "body": "Codex says X should be 3"},
+                                    {"path": "app.py", "start_line": 2, "line": 2, "side": "LEFT", "body": "Claude Code found the sum is wrong"}]}
+        self.asked = []
+
+    def lane(self, name="Stand-in", maker="Nobody", fails=False):
+        def ask(question):
+            self.asked.append(question)
+            if fails:
+                raise lanes.LaneError("no answer")
+            if "<point>" in question:
+                # Alice's point is raised by the first comment; for Carol's the judge quotes words no comment has.
+                return '{"raised": [{"comment": 1, "quote": "name it double"}]}' if "double?" in question else '{"raised": [{"comment": 2, "quote": "not said"}]}'
+            if "a whole file" in question:
+                return 'Here it is:\n```json\n{"backed": true, "quote": "def double(a):"}\n```'
+            return '{"backed": true, "quote": "a line nobody changed"}'
+        return lanes.Lane(name, maker, ask)
+
+    def test_a_review_is_marked_by_the_points_it_raises_and_the_later_changes_that_back_it(self):
+        marks = marking.marked(self.task, self.review, self.heads, [self.lane()])
+        # The first comment raises Alice's point; the judge's quote for Carol's is in no comment, so nothing raises it. Of the
+        # rest, the later rename backs the whole-file comment; util.py did not change later, so its comment is not asked about.
+        self.assertEqual(marks, {"points": [[1], []], "backed": [2], "comments": 4, "judge": "Stand-in", "not_known": 0})
+        self.assertEqual(len(self.asked), 4)
+        for question in self.asked:
+            self.assertNotIn("Claude", question)  # no reviewer's name reaches the judge
+            self.assertNotIn("Codex", question)
+        # The judge's questions run side by side, so each is found by what it asks about.
+        alice = next(question for question in self.asked if "<point>" in question and "double?" in question)
+        self.assertIn("def twice(a):\n    return add(a, a)", alice)  # the point's code, as it was at the start
+        self.assertIn("the agent found the sum is wrong", alice)
+        self.assertNotIn("util.py", alice)  # a comment on another file is not shown for this point
+        whole = next(question for question in self.asked if "<changes>" in question and "a whole file" in question)
+        self.assertIn("+def double(a):", whole)
+        self.assertIn("app.py, the whole file", whole)
+        # A comment on a removed line is shown with that line as the base had it.
+        removed = next(question for question in self.asked if "<changes>" in question and "sum is wrong" in question)
+        self.assertIn("app.py, line 2, as the base had it:\n<code>    return a - b</code>", removed)
+
+    def test_the_judge_is_of_another_maker_where_one_is_installed_and_no_answer_is_no(self):
+        both = [self.lane("Claude Code", "Anthropic"), self.lane("Codex", "OpenAI")]
+        self.assertEqual(marking.marked(self.task, self.review, self.heads, both, "Anthropic")["judge"], "Codex")
+        self.assertEqual(marking.marked(self.task, self.review, self.heads, both[:1], "Anthropic")["judge"], "Claude Code (same maker)")
+        self.assertEqual(marking.marked(self.task, self.review, self.heads, both[:1])["judge"], "Claude Code")  # a command reviewer's maker is not known
+        self.asked.clear()
+        marks = marking.marked(self.task, self.review, self.heads, [self.lane(fails=True)])
+        self.assertEqual((marks["points"], marks["backed"], marks["not_known"]), ([[], []], [], len(self.asked)))
+        self.assertEqual(len(self.asked), 5)  # two points, and the three comments on files that changed later
+
+    def test_an_answer_counts_only_with_a_quote_where_it_should_be(self):
+        shown = {1: "name it double", 2: "a whole file"}
+        self.assertEqual(marking.raised('{"raised": [{"comment": 1, "quote": "Name  it"}, {"comment": 9, "quote": "x"}]}', shown), [1])
+        for reply in ("no JSON", '{"raised": "1"}', '{"raised": [{"comment": 2}]}', '[1]'):
+            self.assertEqual(marking.raised(reply, shown), [], reply)
+        changes = "--- a/app.py\n+++ b/app.py\n-def twice(a):\n+def double(a):\n context"
+        self.assertTrue(marking.backed('{"backed": true, "quote": "def double(a):"}', changes))
+        for reply in ('{"backed": true, "quote": "context"}', '{"backed": true, "quote": ""}', '{"backed": "yes", "quote": "def double(a):"}',
+                      '{"backed": false, "quote": "def double(a):"}', '{"backed": true, "quote": "b/app.py"}'):
+            self.assertFalse(marking.backed(reply, changes), reply)
 
 
 class TestExperiments(Made, unittest.TestCase):

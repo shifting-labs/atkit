@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-from atkit import kept, out, recipes, runs, scoring, sources, tasks
+from atkit import kept, lanes, marking, out, recipes, runs, scoring, sources, tasks
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SINCE, LIMIT, RUNS, TASKS = "2026-09-01", 45, 1, 10  # merged since, minutes for a run, runs of each agent on a task, tasks
@@ -27,6 +27,8 @@ SINCE, LIMIT, RUNS, TASKS = "2026-09-01", 45, 1, 10  # merged since, minutes for
 # check that it runs with a setup's model and effort.
 AGENTS = {"Claude Code": (runs.claude_code, runs.claude_usage, runs.CLAUDE_ENV, runs.claude_probe, runs.claude_ready),
           "Codex": (runs.codex, runs.codex_usage, {}, runs.codex_probe, runs.codex_ready)}
+MAKERS = {"Claude Code": "Anthropic", "Codex": "OpenAI"}  # whose models each agent runs, so that another maker's lane judges its reviews
+judges = lanes.available  # the lanes that mark review runs
 WORD = re.compile(r"[a-z]+")  # an effort: a model's own name may hold an @, as in vendor@date, but not a plain word after it
 BUSY = 0.5  # the share of the machine's processors in use above which a run waits
 SLEPT = 60  # the seconds the wall clock may run ahead of the steady one before the machine counts as having slept
@@ -293,6 +295,8 @@ def rescore(name, tell=say):
     another AtKit scored. Each task is built again at its starting point for it. Its check, and how its existing tests
     fared at the start, are kept as they were."""
     settings, found = load(name)
+    if settings.get("kind") == "review":
+        return rescore_reviews(name, settings, found, tell)
     place, work = folder(name), sources.home() / "work" / name
     repo, recipe, now = settings["repository"], settings["recipe"], made_by()
     with alone():
@@ -436,9 +440,36 @@ def review_attempt(name, settings, task, prepared, one, run, here, tell):
     measured, (written, why) = awake(once, tell, f"Task {task['id']}: the machine slept during {one['name']}'s review, so it runs again.")
     if "command" in one and written:
         measured = {**measured, **written["usage"]}
-    out.replace(saved, {"task": task["id"], "setup": one["name"], **{key: one.get(key) for key in ("agent", "model", "effort", "command")}, "run": run,
-                        "limit": settings["limit"], **made, **measured, "review": written, "unread": why})
-    tell(f"Task {task['id']}: {one['name']} " + (f"wrote {len(written['comments'])} comments." if written else f"left no review: {why}."))
+    record = {"task": task["id"], "setup": one["name"], **{key: one.get(key) for key in ("agent", "model", "effort", "command")}, "run": run,
+              "limit": settings["limit"], **made, **measured, "review": written, "unread": why}
+    marks = mark(place, task, record)
+    out.replace(saved, {**record, "score": marks, "scored_by": made_by()})
+    tell(f"Task {task['id']}: {one['name']} " + (f"wrote {len(written['comments'])} comments, which raise {sum(map(bool, marks['points']))} of its "
+                                                  f"{len(task['points'])} points." if written else f"left no review: {why}."))
+
+
+def mark(place, task, record):
+    """A review run's marks from the judge, through a lane of another maker than its agent's where there is one. A run
+    with no review raises no point and has no comment."""
+    if not record["review"]:
+        return {"points": [[] for _ in task["points"]], "backed": [], "comments": 0, "judge": None, "not_known": 0}
+    found = judges()
+    if not found:
+        raise ValueError("a review is marked by a judge that asks Claude Code or Codex, and neither is on this machine")
+    return marking.marked(task, record["review"], place / "heads.git", found, MAKERS.get(record.get("agent")))
+
+
+def rescore_reviews(name, settings, found, tell):
+    """Mark a review experiment's saved reviews again under this AtKit, the ones another AtKit marked: the judge reads
+    each saved review again, and no reviewer runs."""
+    place, now, by_id = folder(name), made_by(), {task["id"]: task for task in found["tasks"]}
+    with alone():
+        for path in sorted((place / "runs").glob("*/*.json")):
+            record = json.loads(path.read_text(encoding="utf-8"))
+            if record.get("scored_by") == now or record["task"] not in by_id:
+                continue
+            out.replace(path, {**record, "score": mark(place, by_id[record["task"]], record), "scored_by": now})
+            tell(f"Task {record['task']}: {record['setup']}, run {record['run']}, is marked again.")
 
 
 def gap(first, second):
