@@ -182,6 +182,8 @@ base to the start. The tasks need no build to be checked, so `check` has nothing
 - **Points:** the first comment of each line thread written on the start by a person other than the author, kept with
   its place, the code its lines held, and its words with no one's name in them.
 - **Later changes:** the author's change from the start to the pull request's last head, on its own files.
+- **Posted in one go:** a point written in the same second as another point of its task was posted with it, as a
+  review tool posts a review's comments, where a person types them one by one. The results count those points apart.
 
 ### Reviewers
 
@@ -233,7 +235,8 @@ question the judge gives no answer to counts as no, and is counted.
 
 | Column | What it counts |
 | --- | --- |
-| Points raised, Range | the share of the people's points a reviewer's comments raise, and its range, drawn by task |
+| Typed raised, Range | the share of the points people typed one by one that a reviewer's comments raise, and its range, drawn by task |
+| Batched raised, Range | the same, for the points posted in one go |
 | Comments backed | the share of its comments that raise a point or that a later change backs |
 | Same points | where it reviewed a task more than once, the points every run raised or none did |
 | Unread | runs whose review could not be read |
@@ -242,7 +245,8 @@ question the judge gives no answer to counts as no, and is counted.
 | Comments, minutes, tokens | the middle run's |
 
 The comments that are not backed are not called wrong: people miss things, and no one has looked at them. Below the
-table, one line for each pair of reviewers gives the gap in points raised, as for coding experiments. `results.json`
+table, one line for each pair of reviewers gives the gap in points raised, for the typed points and the batched ones
+apart, as for coding experiments. `results.json`
 also lists each task's points and the reviewers that raised them, unless `experiment.json` says `"unseen": true`: an
 unseen experiment shows its totals alone, so that its tasks can check a change chosen on others.
 

@@ -542,28 +542,41 @@ def results(name):
     return made
 
 
+def batched(task):
+    """The numbers of a task's points that were posted in one go: written in the same second as another of its points,
+    as a review tool posts a review's comments together, where a person types them one by one."""
+    seconds = Counter(point["at"] for point in task["points"])
+    return {number for number, point in enumerate(task["points"]) if seconds[point["at"]] > 1}
+
+
 def review_results(name, settings, found):
-    """A review experiment's results, for each reviewer: the share of the people's points its comments raise, with its
-    range across tasks; the share of its comments that raise a point or that the author's later changes back; where it
-    reviewed a task more than once, the points every run raised or no run did; and the middle of its comments, minutes
-    and tokens. Then, for each pair of reviewers, the gap in points raised, and which raised more: the one the whole
+    """A review experiment's results, for each reviewer: the share of the points people typed one by one that its
+    comments raise, and apart from it the share of the points posted in one go, each with its range across tasks; the
+    share of its comments that raise a point or that the author's later changes back; where it reviewed a task more
+    than once, the points every run raised or no run did; and the middle of its comments, minutes and tokens. Then, for
+    each pair of reviewers and each kind of point, the gap in points raised, and which raised more: the one the whole
     range favours, or "not clear". Unless the experiment is unseen, each task's points say which reviewers raised them.
     Every count rests on the judge, whose check is said beside them."""
-    place, rows, raised_by = folder(name), [], {}
+    place, rows, raised_by = folder(name), [], {"typed": {}, "batched": {}}
+    together = {task["id"]: batched(task) for task in found["tasks"]}
     marked = {one["name"]: [record for record in ran(place, one) if record.get("score")] for one in setups(settings)}
     for one in setups(settings):
-        records, by_task, marks, backed = marked[one["name"]], {}, {}, 0
+        records, counts, marks, backed = marked[one["name"]], {"typed": {}, "batched": {}}, {}, 0
         for record in records:
-            score = record["score"]
-            pair = by_task.setdefault(record["task"], [0, 0])
-            pair[0] += sum(map(bool, score["points"]))
-            pair[1] += len(score["points"])
+            score, apart = record["score"], together.get(record["task"], set())
+            for kind, posted in (("typed", False), ("batched", True)):
+                points = [numbers for number, numbers in enumerate(score["points"]) if (number in apart) == posted]
+                if points:
+                    pair = counts[kind].setdefault(record["task"], [0, 0])
+                    pair[0] += sum(map(bool, points))
+                    pair[1] += len(points)
             marks.setdefault(record["task"], []).append([bool(numbers) for numbers in score["points"]])
             backed += len({number for numbers in score["points"] for number in numbers} | set(score["backed"]))
         repeated = [runs_marks for runs_marks in marks.values() if len(runs_marks) > 1]
-        raised_by[one["name"]] = by_task
-        rows.append({"setup": one["name"], "command": "command" in one, "runs": len(records), "tasks": len(by_task),
-                     "raised": out.ranged(kept.ranged(list(by_task.values())), sum(pair[1] for pair in by_task.values())),
+        for kind, by_task in counts.items():
+            raised_by[kind][one["name"]] = by_task
+        rows.append({"setup": one["name"], "command": "command" in one, "runs": len(records), "tasks": len(marks),
+                     **{kind: out.ranged(kept.ranged(list(by_task.values())), sum(pair[1] for pair in by_task.values())) for kind, by_task in counts.items()},
                      "backed": {"comments": backed, "of": sum(record["score"]["comments"] for record in records)},
                      "same": {"points": sum(len(set(point)) == 1 for runs_marks in repeated for point in zip(*runs_marks)),
                               "of": sum(len(runs_marks[0]) for runs_marks in repeated)} if repeated else None,
@@ -576,16 +589,18 @@ def review_results(name, settings, found):
             rows[-1]["minutes"] = round(rows[-1]["minutes"] / 60, 1)
     scorers = sorted({record.get("scored_by") or "unknown" for one in setups(settings) for record in ran(place, one)})
     made = {"experiment": name, "github": settings["github"], "kind": "review", "tasks": len(found["tasks"]), "points": sum(len(task["points"]) for task in found["tasks"]),
-            "scored_by": scorers, "agents": rows, "gaps": [], "judge": judge_agreement(name)}
+            "batched": sum(map(len, together.values())), "scored_by": scorers, "agents": rows, "gaps": [], "judge": judge_agreement(name)}
     names = [one["name"] for one in setups(settings)]
-    for at, first in enumerate(names):
-        for second in names[at + 1:]:
-            points, low, high = gap(raised_by[first], raised_by[second])
-            made["gaps"].append({"first": first, "second": second, **out.ranged((points, low, high), len(set(raised_by[first]) & set(raised_by[second]))),
-                                 "more": first if low is not None and low > 0 else second if high is not None and high < 0 else None})
+    for kind, by_setup in raised_by.items():
+        for at, first in enumerate(names):
+            for second in names[at + 1:]:
+                points, low, high = gap(by_setup[first], by_setup[second])
+                made["gaps"].append({"points": kind, "first": first, "second": second,
+                                     **out.ranged((points, low, high), len(set(by_setup[first]) & set(by_setup[second]))),
+                                     "more": first if low is not None and low > 0 else second if high is not None and high < 0 else None})
     if not settings.get("unseen"):
         made["by_task"] = [{"task": task["id"], "title": task["title"], "points": [
-            {"path": point["path"], "line": point["line"], "words": point["words"],
+            {"path": point["path"], "line": point["line"], "words": point["words"], "batched": at in together[task["id"]],
              "raised_by": sorted({setup for setup, records in marked.items() for record in records if record["task"] == task["id"] and record["score"]["points"][at]})}
             for at, point in enumerate(task["points"])]} for task in found["tasks"]]
     out.replace(place / "results.json", made)

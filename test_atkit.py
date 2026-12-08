@@ -3199,20 +3199,29 @@ class TestReviewRuns(Reviewed, unittest.TestCase):
         # A second run of Codex on task 21 that raises both points: of the two, only Alice's ended alike in both runs.
         first = self.saved("21", "codex-1")
         (self.place / "runs" / "21" / "codex-2.json").write_text(json.dumps({**first, "run": 2, "score": {**first["score"], "points": [[1], [2]]}}))
+        # Task 21's two points were posted in one go, in the same second; task 23's was typed.
+        path = self.place / "tasks.json"
+        found = json.loads(path.read_text())
+        for point in found["tasks"][0]["points"]:
+            point["at"] = "2026-09-02T10:00:00Z"
+        path.write_text(json.dumps(found))
         made = experiments.results("rev")
         codex, house = made["agents"]
-        self.assertEqual((made["kind"], made["tasks"], made["points"]), ("review", 2, 3))
-        # Codex raised three of the four points in its two runs of task 21, and nothing in its unread review of task 23.
-        self.assertEqual((codex["runs"], codex["tasks"], codex["raised"]), (3, 2, {"value": 60.0, "low": None, "high": None, "out_of": 5}))
+        self.assertEqual((made["kind"], made["tasks"], made["points"], made["batched"]), ("review", 2, 3, 2))
+        # Codex raised three of the four batched points in its two runs of task 21, and not the typed one in its unread review of task 23.
+        self.assertEqual((codex["runs"], codex["tasks"], codex["typed"], codex["batched"]),
+                         (3, 2, {"value": 0.0, "low": None, "high": None, "out_of": 1}, {"value": 75.0, "low": None, "high": None, "out_of": 4}))
         self.assertEqual((codex["backed"], codex["same"], codex["unread"], codex["judges"]), ({"comments": 3, "of": 4}, {"points": 1, "of": 2}, 1, ["Stand-in"]))
-        self.assertEqual((house["setup"], house["command"], house["raised"]["value"], house["backed"], house["same"], house["input"]),
-                         ("house", True, 33.3, {"comments": 1, "of": 2}, None, 900))
-        self.assertEqual([(one["first"], one["second"], one["more"]) for one in made["gaps"]], [("Codex", "house", None)])
-        self.assertEqual(made["by_task"][0]["points"][0]["raised_by"], ["Codex", "house"])
-        self.assertEqual(made["by_task"][0]["points"][1]["raised_by"], ["Codex"])
+        self.assertEqual((house["setup"], house["command"], house["typed"]["value"], house["batched"]["value"], house["backed"], house["same"], house["input"]),
+                         ("house", True, 0.0, 50.0, {"comments": 1, "of": 2}, None, 900))
+        self.assertEqual([(one["points"], one["first"], one["second"], one["value"], one["more"]) for one in made["gaps"]],
+                         [("typed", "Codex", "house", 0.0, None), ("batched", "Codex", "house", 25.0, None)])
+        self.assertEqual([(one["batched"], one["raised_by"]) for one in made["by_task"][0]["points"]], [(True, ["Codex", "house"]), (True, ["Codex"])])
+        self.assertFalse(made["by_task"][1]["points"][0]["batched"])
         self.assertEqual(made["judge"], {"labelled": 0, "of": 0, "decided": 0, "agree": 0, "share": None, "bar": 80, "checked": False})
         text = cli.compared(made)
-        for words in ("Points raised", "house (command)", "The judge is not checked yet"):
+        for words in ("3 points people made, 2 of them posted in one go", "Typed raised", "Batched raised", "house (command)", "The judge is not checked yet",
+                      "Codex against house, on the points posted in one go: +25 points"):
             self.assertIn(words, text)
         # An unseen experiment shows the table alone.
         path = self.place / "experiment.json"
