@@ -1,6 +1,7 @@
 """AtKit's local page, served to this machine only. Its first screen checks AtKit's labels against a person's own: it
 shows a sample of results without AtKit's label, keeps the person's answers in a file, and ends in how often the two
-agree. The page is one host of the two functions in `labels`, as any other application can be."""
+agree. The page is one host of the two functions in `labels`, as any other application can be. Its second screen
+checks a review experiment's judge the same way, as a host of the judge functions in `experiments`."""
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
@@ -10,7 +11,7 @@ import secrets
 import threading
 import webbrowser
 
-from atkit import labels
+from atkit import experiments, labels
 from atkit.out import replace
 
 BAR = 80  # the agreement, in percent, at which AtKit's labels count as matching a person's
@@ -103,6 +104,38 @@ class Check:
                 "items": [{**self.told(one), "mine": one.label, "theirs": given[one.key], "signals": {name: one.signals.get(name) for name in SIGNALS}} for one in self.shown]}
 
 
+class Judged:
+    """The check of a review experiment's judge by hand: a sample of its answers, shown without them, and the person's
+    own, kept with the experiment so the person can stop and go on later. The judge's answers are shown only once every
+    question has the person's."""
+
+    def __init__(self, name):
+        self.name, self.lock = name, threading.Lock()
+        self.drawn = experiments.judge_sample(name)
+
+    def items(self):
+        """The questions to answer, each without the judge's answer, and the answers given so far."""
+        return {"items": self.drawn, "given": experiments.judge_answers(self.name), "gone": 0}
+
+    def answer(self, key, label):
+        """Keep one answer, and say how many questions are left. ValueError for a question that is not drawn or an
+        answer that is none of the three."""
+        with self.lock:
+            experiments.judge_label(self.name, key, label)
+            given = experiments.judge_answers(self.name)
+            return sum(one["id"] not in given for one in self.drawn)
+
+    def result(self):
+        """How the person's answers compare with the judge's, as the judge's answers stand now. None while a question has
+        no answer."""
+        given = experiments.judge_answers(self.name)
+        if not self.drawn or any(one["id"] not in given for one in self.drawn):
+            return None
+        judged = {one["id"]: one["judge"] for one in experiments.judge_calls(self.name)}
+        return {**experiments.judge_agreement(self.name),
+                "items": [{"id": one["id"], "asks": one["asks"], "theirs": given[one["id"]], "judge": judged.get(one["id"])} for one in self.drawn]}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "AtKit"
 
@@ -165,20 +198,20 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(404, {"error": "not found"})
 
 
-def server(check, port=0):
-    """A server of the page on this machine alone, at an address that holds a secret; its `url` is where it is."""
+def server(check, port=0, page="label.html"):
+    """A server of a page on this machine alone, at an address that holds a secret; its `url` is where it is."""
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     httpd.daemon_threads = True
     httpd.check, httpd.token = check, secrets.token_urlsafe(16)
-    httpd.html = resources.files("atkit").joinpath("label.html").read_text(encoding="utf-8")
+    httpd.html = resources.files("atkit").joinpath(page).read_text(encoding="utf-8")
     httpd.hosts = {f"{name}:{httpd.server_port}" for name in ("127.0.0.1", "localhost")}
     httpd.url = f"http://127.0.0.1:{httpd.server_port}/{httpd.token}/"
     return httpd
 
 
-def serve(check, port=0, browser=True):
-    """Serve the page and open it, until the page says it is done or Ctrl-C is pressed."""
-    httpd = server(check, port)
+def serve(check, port=0, browser=True, page="label.html"):
+    """Serve a page and open it, until the page says it is done or Ctrl-C is pressed."""
+    httpd = server(check, port, page)
     print(f"AtKit's page is open at {httpd.url}\nIt is served to this machine only, and stops when you press Done on it or Ctrl-C here.", flush=True)
     if browser:
         webbrowser.open(httpd.url)

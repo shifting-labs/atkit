@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AtKit: check the judge</title>
+<style nonce="{{nonce}}">
+  :root {
+    color-scheme: light dark;
+    --ink: #1d1d1b; --soft: #66665f; --line: #dcdbd4; --paper: #f8f7f3; --card: #ffffff; --code: #f1f0ea; --accent: #275d4f; --on-accent: #ffffff; --mark: #8a4b12;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --ink: #eceae4; --soft: #a5a49c; --line: #3b3b37; --paper: #161614; --card: #1f1f1c; --code: #262622; --accent: #8fcab5; --on-accent: #0f211b; --mark: #e0a96b; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 52rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; margin-bottom: 1.5rem; }
+  h1 { font-size: 1.35rem; font-weight: 600; margin: 0; }
+  p { margin: 0 0 0.75rem; }
+  .soft { color: var(--soft); }
+  .small { font-size: 0.875rem; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 1.1rem 1.25rem; }
+  .card:focus { outline: none; }
+  .part + .part { border-top: 1px solid var(--line); margin-top: 1rem; padding-top: 1rem; }
+  .title { color: var(--soft); font-size: 0.8rem; letter-spacing: 0.02em; margin-bottom: 0.35rem; }
+  .words { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+  pre { font: 0.8125rem/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--code); border-radius: 6px; padding: 0.6rem 0.75rem;
+        margin: 0 0 0.6rem; overflow-x: auto; white-space: pre; }
+  .ask { margin: 1.5rem 0 0.75rem; }
+  .answers { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
+  button { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 0.55rem 0.95rem; cursor: pointer; }
+  button:hover { border-color: var(--soft); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button[aria-pressed="true"], button.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  button.plain { border-color: transparent; background: none; color: var(--soft); padding-inline: 0.4rem; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  kbd { font: 0.75rem ui-monospace, SFMono-Regular, Menlo, monospace; opacity: 0.7; margin-left: 0.4rem; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { padding: 0.6rem 0; border-bottom: 1px solid var(--line); }
+  li p { margin: 0; overflow-wrap: anywhere; }
+  .differs { color: var(--mark); }
+  .verdict { font-size: 1.2rem; margin-bottom: 0.4rem; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Check the judge</h1>
+    <span class="soft small" id="progress" aria-live="polite"></span>
+  </header>
+
+  <section id="loading"><p class="soft">Loading the sample.</p></section>
+
+  <section id="failed" hidden>
+    <p>The page could not reach AtKit. It may have been stopped.</p>
+    <p class="soft small" id="why"></p>
+  </section>
+
+  <section id="empty" hidden><p>The judge has answered nothing yet: run the experiment's reviewers first.</p></section>
+
+  <section id="label" hidden>
+    <p class="soft">A model judged each review in this experiment: whether a reviewer's comment raises a point a person made on the pull request, and whether the author's later changes back a comment. Here is a sample of its answers, without them. Say what you think of each, and at the end AtKit shows how often the judge agrees with you.</p>
+    <div class="card" id="card" tabindex="-1"></div>
+    <p class="ask" id="question"></p>
+    <div class="answers">
+      <button type="button" data-label="yes">Yes<kbd>Y</kbd></button>
+      <button type="button" data-label="no">No<kbd>N</kbd></button>
+      <button type="button" data-label="not clear">Cannot tell<kbd>U</kbd></button>
+      <button type="button" class="plain" id="back">Back</button>
+    </div>
+    <p class="soft small ask">The judge's answers are hidden until you have answered them all. Each answer is saved at once, so you can stop and come back.</p>
+  </section>
+
+  <section id="done" hidden>
+    <p class="verdict" id="verdict"></p>
+    <p class="soft small">A question that you could not decide is left out of the share.</p>
+    <ul id="each"></ul>
+    <p class="ask"><button type="button" class="main" id="stop">Done</button></p>
+  </section>
+
+  <section id="closed" hidden><p>AtKit's page has stopped. You can close this tab.</p></section>
+</main>
+<script nonce="{{nonce}}">
+  const base = location.pathname.replace(/\/$/, "");
+  const $ = (id) => document.getElementById(id);
+  const KEYS = {y: "yes", n: "no", u: "not clear"};
+  const QUESTIONS = {
+    raised: "Does the comment raise the person's point? It does when an author who acted on the comment alone would make the change the person asked for, or answer the question they asked.",
+    backed: "Do these changes fix what the comment says? Changes that only touch the same lines do not.",
+  };
+  let items = [], given = {}, at = 0, busy = false;
+
+  function show(name) {
+    for (const section of document.querySelectorAll("main > section")) section.hidden = section.id !== name;
+  }
+
+  async function call(name, body) {
+    const options = body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)};
+    const response = await fetch(`${base}/${name}`, options);
+    if (response.status === 409) return null;
+    if (!response.ok) throw new Error(`${name} answered ${response.status}`);
+    return response.json();
+  }
+
+  function fail(error) {
+    $("why").textContent = String(error && error.message || error);
+    $("progress").textContent = "";
+    show("failed");
+  }
+
+  function place(one) {
+    if (!one.line) return `${one.path}, the whole file`;
+    const lines = (one.start_line || one.line) === one.line ? `line ${one.line}` : `lines ${one.start_line} to ${one.line}`;
+    return `${one.path}, ${lines}${one.side === "LEFT" ? ", as the base had it" : ""}`;
+  }
+
+  function part(title, code, words) {
+    const made = $("card").appendChild(document.createElement("div"));
+    made.className = "part";
+    made.appendChild(document.createElement("div")).textContent = title;
+    made.firstChild.className = "title";
+    if (code) made.appendChild(document.createElement("pre")).textContent = code;
+    if (words) {
+      const text = made.appendChild(document.createElement("p"));
+      text.className = "words";
+      text.textContent = words;
+    }
+  }
+
+  function draw() {
+    const item = items[at];
+    $("progress").textContent = `${at + 1} of ${items.length}`;
+    $("card").replaceChildren();
+    if (item.asks === "raised") {
+      part(`The person's point, on ${place(item.point)}`, item.point.code, item.point.words);
+      part(`The reviewer's comment, on ${place(item.comment)}`, "", item.comment.body);
+    } else {
+      part(`The reviewer's comment, on ${place(item.comment)}`, "", item.comment.body);
+      part(`The author's later changes to ${item.comment.path}`, item.changes, "");
+    }
+    $("question").textContent = QUESTIONS[item.asks];
+    for (const button of document.querySelectorAll("[data-label]")) button.setAttribute("aria-pressed", String(given[item.id] === button.dataset.label));
+    $("back").disabled = at === 0;
+    show("label");
+    // The button just pressed must not look like the answer to the next question, nor take the next Enter for one.
+    $("card").focus({preventScroll: true});
+  }
+
+  async function answer(label) {
+    if (busy || $("label").hidden) return;
+    busy = true;
+    try {
+      const item = items[at];
+      await call("answer", {key: item.id, label});
+      given[item.id] = label;
+      // On to the next question that has no answer yet, looking past the end and round to the start.
+      const left = items.map((_, index) => (at + 1 + index) % items.length).find((index) => !(items[index].id in given));
+      if (left === undefined) await finish();
+      else { at = left; draw(); }
+    } catch (error) { fail(error); } finally { busy = false; }
+  }
+
+  function line(parent, text, kind) {
+    const made = parent.appendChild(document.createElement("p"));
+    made.textContent = text;
+    if (kind) made.className = kind;
+  }
+
+  async function finish() {
+    const result = await call("result");
+    if (!result) { at = items.findIndex((item) => !(item.id in given)); return draw(); }
+    $("progress").textContent = `${items.length} of ${items.length}`;
+    $("verdict").textContent = result.share === null ? "Not known: there is no question that both you and the judge decided." :
+      `The judge ${result.checked ? "is checked" : "is not checked"}: it agrees with you on ${Math.round(result.share)}% of the ${result.decided} questions both of you decided, ` +
+      `${result.share >= result.bar ? "at or over" : "under"} the bar of ${result.bar}%.`;
+    const each = $("each");
+    each.replaceChildren();
+    result.items.forEach((item, index) => {
+      const judged = item.judge === null || item.judge === undefined ? "gone" : item.judge ? "yes" : "no";
+      const differs = item.theirs !== "not clear" && judged !== "gone" && item.theirs !== judged;
+      const entry = each.appendChild(document.createElement("li"));
+      line(entry, `${index + 1}. ${item.asks === "raised" ? "Raises the point?" : "Backed by the later changes?"}`, "small soft");
+      line(entry, `You: ${item.theirs}. The judge: ${judged}${differs ? ", which differs." : "."}`, differs ? "differs" : "");
+    });
+    show("done");
+  }
+
+  async function start() {
+    try {
+      const sample = await call("items");
+      items = sample.items;
+      given = sample.given;
+      if (!items.length) return show("empty");
+      at = items.findIndex((item) => !(item.id in given));
+      if (at < 0) return await finish();
+      draw();
+    } catch (error) { fail(error); }
+  }
+
+  for (const button of document.querySelectorAll("[data-label]")) button.addEventListener("click", () => answer(button.dataset.label));
+  $("back").addEventListener("click", () => { if (at > 0) { at -= 1; draw(); } });
+  $("stop").addEventListener("click", async () => { try { await call("stop", {}); } catch (error) { /* it has stopped already */ } $("progress").textContent = ""; show("closed"); });
+  document.addEventListener("keydown", (event) => {
+    if (event.metaKey || event.ctrlKey || event.altKey || $("label").hidden) return;
+    const label = KEYS[event.key.toLowerCase()];
+    if (label) answer(label);
+    else if (event.key === "ArrowLeft") $("back").click();
+  });
+  start();
+</script>
+</body>
+</html>

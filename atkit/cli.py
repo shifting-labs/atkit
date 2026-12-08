@@ -206,9 +206,9 @@ def main(argv=None):
     listing.add_argument("folder", nargs="?", type=Path, help="The folder to add, or to switch off or on: off, a folder switches off every source in it")
     listing.add_argument("--days", type=int, default=DAYS, help=f"Count the sessions changed in the last so many days (default: {DAYS})")
     trying = commands.add_parser("experiment", help="Compare agents on a repository's real merged pull requests")
-    trying.add_argument("action", choices=("new", "check", "run", "rescore", "results"), help="new: make it and its tasks; check: keep the tasks whose tests "
+    trying.add_argument("action", choices=("new", "check", "run", "rescore", "results", "label"), help="new: make it and its tasks; check: keep the tasks whose tests "
                         "prove their fix; run: run every setup on each task and score it; rescore: score the saved runs again under this AtKit, with no agent; "
-                        "results: what each setup solved")
+                        "results: what each setup solved; label: check a review experiment's judge by hand, on a page")
     trying.add_argument("name", help="The experiment's name, a folder in AtKit's own")
     trying.add_argument("--repo", type=Path, help="new: the repository's clone on this machine")
     trying.add_argument("--github", help="new: the GitHub repository it came from, owner/name (default: from its upstream or origin remote)")
@@ -232,6 +232,8 @@ def main(argv=None):
                                 review=args.kind == "review")
             elif args.action == "results":
                 print(compared(experiments.results(args.name)))
+            elif args.action == "label":
+                page.serve(page.Judged(args.name), page="judge.html")
             else:
                 # A stopped experiment stops what it started too: its builds and agents end with it.
                 signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))

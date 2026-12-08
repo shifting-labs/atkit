@@ -158,6 +158,7 @@ changed before the merge.
 atkit experiment new reviews --repo /path/to/clone --kind review
 atkit experiment run reviews
 atkit experiment results reviews
+atkit experiment label reviews     # check the judge by hand, on a page
 ```
 
 ### Tasks
@@ -255,7 +256,9 @@ unseen experiment shows its totals alone, so that its tasks can check a change c
 ### Checking the judge
 
 The judge's counts are trusted only once a person agrees with it, and until then `results` says the judge is not
-checked. A host shows the questions through three functions in `atkit.experiments`:
+checked. `label` opens a page on this machine that shows the questions one at a time, without the judge's answers,
+and keeps each answer as it is given, so you can stop and come back. Any other host can show them through three
+functions in `atkit.experiments`:
 
 - `judge_sample(NAME)` draws 30 of the judge's answers once, half yes and half no, and gives them without the answers;
 - `judge_label(NAME, ID, ANSWER)` keeps the person's "yes", "no" or "not clear";

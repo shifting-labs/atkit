@@ -3261,6 +3261,49 @@ class TestReviewRuns(Reviewed, unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not among the questions drawn"):
             experiments.judge_label("rev", "21/codex-1/point-9/comment-9", "yes")
 
+    def test_a_person_checks_the_judge_on_a_page(self):
+        # Before any review there is nothing to draw, and no empty sample is kept to stand in the way of a later one.
+        self.assertEqual(experiments.judge_sample("rev"), [])
+        self.assertFalse((self.place / "judge-labels.json").exists())
+        experiments.go("rev", True, tell=lambda words: None)
+        httpd = page.server(page.Judged("rev"), page="judge.html")
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+
+        def ask(name, body=None):
+            status, said, headers = TestPage.ask(self, httpd, name, body)
+            return status, json.loads(said) if headers.get("Content-Type") == "application/json" else said, headers
+        status, body, headers = ask("")
+        self.assertEqual((status, "Check the judge" in body, "default-src 'none'" in headers["Content-Security-Policy"]), (200, True, True))
+        status, shown, _ = ask("items")
+        self.assertEqual((status, len(shown["items"]), shown["given"]), (200, 7, {}))  # two the judge said yes to and five no, all drawn, as fewer than 30
+        self.assertFalse(any("judge" in one for one in shown["items"]))
+        self.assertEqual(ask("result")[0], 409)  # nothing of the judge's is shown while a question is left
+        self.assertEqual(ask("answer", {"key": shown["items"][0]["id"], "label": "maybe"})[0], 400)
+        self.assertEqual(ask("answer", {"key": "21/codex-1/point-9/comment-9", "label": "yes"})[0], 400)
+        yes = {"21/codex-1/point-1/comment-1", "21/house-1/point-1/comment-1"}
+        for at, one in enumerate(shown["items"]):
+            status, left, _ = ask("answer", {"key": one["id"], "label": "yes" if one["id"] in yes else "no"})
+            self.assertEqual((status, left["left"]), (200, len(shown["items"]) - at - 1))
+        status, result, _ = ask("result")
+        self.assertEqual((status, result["checked"], result["share"], result["decided"]), (200, True, 100.0, 7))
+        self.assertEqual(sorted(one["id"] for one in result["items"] if one["judge"]), sorted(yes))
+        self.assertTrue(all(one["theirs"] == ("yes" if one["judge"] else "no") for one in result["items"]))
+        # The command opens the page, and refuses an experiment with no judge.
+        code = self.root / "atkit" / "experiments" / "code"
+        code.mkdir()
+        (code / "experiment.json").write_text(json.dumps({key: value for key, value in json.loads((self.place / "experiment.json").read_text()).items() if key != "kind"}))
+        (code / "tasks.json").write_text(json.dumps({"tasks": [], "left_out": {}}))
+        served = []
+        # No real page is served here: a test must never wait on one, nor open a browser.
+        with mock.patch.object(page, "serve", lambda check, **settings: served.append((check, settings))):
+            self.assertEqual(cli.main(["experiment", "label", "rev"]), 0)
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as said:
+                cli.main(["experiment", "label", "code"])
+        self.assertEqual([(type(check), settings) for check, settings in served], [(page.Judged, {"page": "judge.html"})])
+        self.assertIn("not a review experiment", said.getvalue())
+
     def test_a_task_that_does_not_build_is_still_reviewed(self):
         path = self.place / "experiment.json"
         settings = json.loads(path.read_text())

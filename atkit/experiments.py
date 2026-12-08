@@ -612,6 +612,8 @@ def judge_calls(name):
     comment raises one point it was shown with, or whether the author's later changes back one comment that raised
     none. Each has an id that stays the same when the runs are marked again."""
     settings, found = load(name)
+    if settings.get("kind") != "review":
+        raise ValueError(f"{name} is not a review experiment, so it has no judge to check")
     place, by_id = folder(name), {task["id"]: task for task in found["tasks"]}
     calls = []
     for one in setups(settings):
@@ -637,15 +639,24 @@ def judge_sample(name, size=LABELS):
     as far as there are, in a mixed order. Each comes without the judge's answer and with no reviewer's name in its
     words, for a host to show: the point and the comment, or the comment and the later changes."""
     path = folder(name) / "judge-labels.json"
-    if not path.is_file():
-        calls, rng = judge_calls(name), random.Random(kept.SEED)
-        yes, no = [one for one in calls if one["judge"]], [one for one in calls if not one["judge"]]
-        drawn = rng.sample(yes, min(len(yes), size // 2))
-        drawn += rng.sample(no, min(len(no), size - len(drawn)))
-        rng.shuffle(drawn)
-        out.replace(path, {"drawn": [{**{key: value for key, value in one.items() if key != "judge"},
-                                      "comment": {**one["comment"], "body": judge.blind(one["comment"]["body"])}} for one in drawn], "answers": {}})
-    return json.loads(path.read_text(encoding="utf-8"))["drawn"]
+    if path.is_file():
+        return json.loads(path.read_text(encoding="utf-8"))["drawn"]
+    calls, rng = judge_calls(name), random.Random(kept.SEED)
+    yes, no = [one for one in calls if one["judge"]], [one for one in calls if not one["judge"]]
+    drawn = rng.sample(yes, min(len(yes), size // 2))
+    drawn += rng.sample(no, min(len(no), size - len(drawn)))
+    rng.shuffle(drawn)
+    drawn = [{**{key: value for key, value in one.items() if key != "judge"}, "comment": {**one["comment"], "body": judge.blind(one["comment"]["body"])}}
+             for one in drawn]
+    if drawn:  # one drawn before any review ran is not kept, so that the next draw finds the reviews there are then
+        out.replace(path, {"drawn": drawn, "answers": {}})
+    return drawn
+
+
+def judge_answers(name):
+    """The person's answers to the drawn questions so far, by question."""
+    path = folder(name) / "judge-labels.json"
+    return json.loads(path.read_text(encoding="utf-8"))["answers"] if path.is_file() else {}
 
 
 def judge_label(name, call, answer):
