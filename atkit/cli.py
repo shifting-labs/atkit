@@ -174,6 +174,8 @@ def main(argv=None):
     trying.add_argument("--tasks", type=int, default=experiments.TASKS, help="new: the tasks to run, the newest that pass the check (default: %(default)s)")
     trying.add_argument("--agent", action="append", metavar="AGENT[=MODEL][@EFFORT]", help=f"new: a setup to run, {' or '.join(experiments.AGENTS)} with a model "
                         "and an effort, such as claude-code@high; once for each setup (default: each agent on this machine, with its own default model and effort)")
+    trying.add_argument("--kind", choices=("coding", "review"), default="coding", help="new: coding, agents fix the issues merged pull requests fixed; review, "
+                        "reviewers comment on pull requests people commented on, on their lines (default: %(default)s)")
     args = parser.parse_args(argv)
     if args.command == "experiment":
         try:
@@ -182,7 +184,8 @@ def main(argv=None):
                     parser.error("name the repository's clone: atkit experiment new NAME --repo FOLDER")
                 if min(args.limit, args.runs, args.tasks) < 1:
                     parser.error("the limit, the runs and the tasks are each one or more")
-                experiments.new(args.name, args.repo, args.github, args.since, args.limit, args.runs, args.tasks, [experiments.setup(one) for one in args.agent or ()])
+                experiments.new(args.name, args.repo, args.github, args.since, args.limit, args.runs, args.tasks, [experiments.setup(one) for one in args.agent or ()],
+                                review=args.kind == "review")
             elif args.action == "results":
                 print(compared(experiments.results(args.name)))
             else:

@@ -1,12 +1,16 @@
 """Tasks: real merged pull requests, replayed. A task is one pull request that names the issue it fixed and changes code
 and tests. The agent gets the repository as it was just before the pull request, and the issue's text; the pull
-request's own tests then say whether what it made fixes the issue. The pull requests and their issues are read from
-GitHub once, through the `gh` command line the person is signed in to. Nothing else here reads GitHub, and nothing
+request's own tests then say whether what it made fixes the issue. A review task is one pull request that people
+commented on, on its lines: a reviewer gets the code those people first commented on, and what they said is the answer
+key. The pull requests, their issues and their comments are read from GitHub once, through the `gh` command line the
+person is signed in to, and the heads people reviewed are fetched once. Nothing else here reads GitHub, and nothing
 writes to it."""
 
 from collections import Counter
 import json
+import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import subprocess
 import sys
@@ -20,7 +24,17 @@ QUERY = """query($q: String!, $endCursor: String) {
       number title mergedAt mergeCommit { oid } commits { totalCount }
       files(first: 100) { totalCount nodes { path } }
       closingIssuesReferences(first: 10) { nodes { number title body } } } } } }"""
+# ponytail: the first 100 threads of a pull request; one with more loses the rest.
+REVIEWED = """query($q: String!, $endCursor: String) {
+  search(query: $q, type: ISSUE, first: 25, after: $endCursor) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest {
+      number title mergedAt mergeCommit { oid } headRefOid author { login }
+      files(first: 100) { totalCount nodes { path } }
+      reviewThreads(first: 100) { nodes { path diffSide originalLine originalStartLine
+        comments(first: 1) { nodes { author { __typename login } body createdAt originalCommit { oid } } } } } } } } }"""
 TESTS = {"test", "tests", "__tests__", "spec", "specs"}  # folders that hold only tests
+MENTION = re.compile(r"@[\w-]+")
 
 
 def is_test(path):
@@ -30,10 +44,10 @@ def is_test(path):
     return bool(TESTS & set(folders)) or stem.startswith("test_") or stem.endswith("_test") or any(f".{mark}." in name for mark in ("test", "spec"))
 
 
-def pulls(github, since, gh="gh"):
+def pulls(github, since, gh="gh", query=QUERY):
     """The pull requests of a GitHub repository, as owner/name, merged on a day or after it, as GitHub gives them."""
     try:
-        done = subprocess.run([gh, "api", "graphql", "--paginate", "-f", f"q=repo:{github} is:pr is:merged merged:>={since}", "-f", f"query={QUERY}",
+        done = subprocess.run([gh, "api", "graphql", "--paginate", "-f", f"q=repo:{github} is:pr is:merged merged:>={since}", "-f", f"query={query}",
                                "--jq", ".data.search.nodes[]"], capture_output=True, text=True)
     except FileNotFoundError:
         raise ValueError("making tasks reads GitHub through the gh command line, which is not installed") from None
@@ -83,6 +97,117 @@ def made(github, repo, since, gh="gh"):
                           "merge": pull["mergeCommit"]["oid"], "issues": [{"number": one["number"], "title": one["title"], "body": one["body"]} for one in issues],
                           "files": files, "tests": tests})
     return tasks, dict(left)
+
+
+def person(author, pull):
+    """Whether a comment's author is a person other than the pull request's own: known, and not a bot."""
+    login = (author or {}).get("login") or ""
+    return bool(login) and author.get("__typename") != "Bot" and not login.endswith("[bot]") \
+        and login.casefold() != ((pull.get("author") or {}).get("login") or "").casefold()
+
+
+def openers(pull):
+    """The first comments of a pull request's line threads that a person other than its author wrote, oldest first,
+    each with its place as it was when written: {"path", "side", "start_line", "line", "commit", "at", "words", "by"}."""
+    found = []
+    for thread in pull["reviewThreads"]["nodes"]:
+        first = next(iter(thread["comments"]["nodes"]), None)
+        if first and thread.get("originalLine") and first.get("originalCommit") and person(first.get("author"), pull):
+            found.append({"path": thread["path"], "side": thread.get("diffSide") or "RIGHT", "start_line": thread.get("originalStartLine") or thread["originalLine"],
+                          "line": thread["originalLine"], "commit": first["originalCommit"]["oid"], "at": first["createdAt"], "words": first.get("body") or "",
+                          "by": first["author"]["login"]})
+    return sorted(found, key=lambda one: one["at"])
+
+
+def unnamed(words, names):
+    """Words with the people's names taken out: every mention, and the names of the people of the pull request."""
+    words = MENTION.sub("@someone", words)
+    for name in names:
+        words = re.sub(rf"(?<![\w-]){re.escape(name)}(?![\w-])", "someone", words, flags=re.IGNORECASE)
+    return words
+
+
+def remote(repo):
+    """Where a clone fetches from GitHub: its upstream remote, else its origin. It is used and never kept, since an
+    address may hold a token."""
+    for name in ("upstream", "origin"):
+        failed, address = kept.git(repo, "remote", "get-url", name)
+        if not failed and "github.com" in address:
+            return address.strip()
+    raise ValueError(f"{repo} has no upstream or origin remote on GitHub to fetch the reviewed heads from")
+
+
+def store(repo, folder):
+    """A bare repository in an experiment's own folder for the heads people reviewed, which the clone may not hold. It
+    reads the clone's objects where they are, so a fetch brings only what the clone lacks, and the clone is never
+    written."""
+    folder = Path(folder)
+    if not (folder / "HEAD").is_file():
+        folder.mkdir(parents=True, exist_ok=True)
+        git(folder, "init", "--quiet", "--bare")
+        (folder / "objects" / "info" / "alternates").write_text(f"{Path(git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')) / 'objects'}\n")
+    return folder
+
+
+def held(folder, address, commit, name):
+    """Fetch a commit from an address into a store as refs/atkit/NAME, so that copies can be made from it, leaving no note
+    of the address. Whether the store holds it now: GitHub may no longer have a head that was force-pushed away."""
+    try:
+        done = subprocess.run(["git", "-C", str(folder), "fetch", "--quiet", "--no-tags", address, f"{commit}:refs/atkit/{name}"], capture_output=True,
+                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, timeout=600)
+    except subprocess.TimeoutExpired:
+        return False
+    finally:
+        (Path(folder) / "FETCH_HEAD").unlink(missing_ok=True)
+    return not done.returncode
+
+
+def point(heads, said, start, base, names):
+    """A point of the answer key, from the comment that opened a thread: its place, the code its lines held when it
+    was written, and its words with no one's name in them."""
+    failed, text = kept.git(heads, "show", f"{start if said['side'] == 'RIGHT' else base}:{said['path']}")
+    code = "" if failed else "\n".join(text.splitlines()[said["start_line"] - 1:said["line"]])
+    return {"path": said["path"], "side": said["side"], "start_line": said["start_line"], "line": said["line"], "code": code,
+            "words": unnamed(said["words"], names), "at": said["at"]}
+
+
+def reviewed(github, repo, since, folder, wanted, gh="gh", address=None):
+    """The review tasks among the pull requests of a GitHub repository merged since a day, the newest first, until there
+    are as many as wanted, and how many pull requests were left out for each reason, as (tasks, {reason: count}).
+
+    A task starts at the head of the first review that left a line comment, fetched from GitHub into `folder`, the
+    experiment's own store, with the pull request's last head. Its base is where that head left the branch it merged
+    into, and its points are the threads people other than the author opened on the start, on files the change from
+    the base to the start touches. `repo` is the clone, which has to hold the merges; `address` is where the heads are
+    fetched from, by default the clone's own GitHub remote."""
+    heads, source = store(repo, folder), address or remote(repo)
+    found, left = [], Counter()
+    for pull in sorted(pulls(github, since, gh, REVIEWED), key=lambda one: (one["mergedAt"], one["number"]), reverse=True):
+        if len(found) >= wanted:
+            break
+        said, files, merge, number = openers(pull), [one["path"] for one in pull["files"]["nodes"]], pull["mergeCommit"]["oid"], pull["number"]
+        start = None
+        if not said:
+            left["has no line comment from a person other than its author"] += 1
+        elif pull["files"]["totalCount"] > len(files):
+            left["changes more files than GitHub lists"] += 1
+        elif kept.git(repo, "cat-file", "-e", f"{merge}^{{commit}}")[0]:
+            left["merged after the clone was last fetched"] += 1
+        elif not (start := next((one for one in dict.fromkeys(said_one["commit"] for said_one in said) if held(heads, source, one, f"{number}/start")), None)):
+            left["has no reviewed head that GitHub still has"] += 1
+        if not start:
+            continue
+        base = git(heads, "merge-base", start, f"{merge}^1")
+        last = pull["headRefOid"] if held(heads, source, pull["headRefOid"], f"{number}/last") else merge
+        changed = set(git(heads, "diff", "--name-only", base, start).splitlines())
+        names = {(pull.get("author") or {}).get("login") or "", *(one["by"] for one in said)} - {""}
+        points = [point(heads, one, start, base, names) for one in said if one["commit"] == start and one["path"] in changed]
+        if not points:
+            left["has no point on a file its change touches"] += 1
+            continue
+        found.append({"id": str(number), "pull": number, "title": pull["title"], "merged": pull["mergedAt"], "start": start, "base": base, "last": last,
+                      "merge": merge, "files": files, "points": points, "later_points": sum(one["commit"] != start for one in said), "cutoff": said[0]["at"]})
+    return found, dict(left)
 
 
 def git(folder, *arguments):

@@ -2952,6 +2952,143 @@ class TestScoring(Made, unittest.TestCase):
         self.assertEqual(("test_sub.py" in after, "test_sub.py" in at_start, "test_sub.py" in at_merge), (True, False, True))
 
 
+class Reviewed:
+    """A made-up repository on a stand-in GitHub, whose pull requests were squashed into main, one after its first
+    reviewed head moved on; people's line comments on them; and a clone that holds main alone, as a clone of GitHub
+    does."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.hub, self.repo = self.root / "hub", self.root / "repo"
+        self.hub.mkdir()
+        (self.root / "gitconfig").write_text("")
+        environ = mock.patch.dict(os.environ, {"ATKIT_TEST_GH_RECORD": str(self.root / "gh.txt"), "ATKIT_TEST_PULLS": str(self.root / "pulls.jsonl"),
+                                               "GIT_CONFIG_GLOBAL": str(self.root / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1", "ATKIT_HOME": str(self.root / "atkit")})
+        environ.start()
+        self.addCleanup(environ.stop)
+        self.git("init", "--quiet", "--initial-branch=main")
+        self.base = self.commit({"app.py": "def add(a, b):\n    return a - b\n", "util.py": "X = 1\n"})
+        self.first = self.branch(21, [{"app.py": "def add(a, b):\n    return a + b\n\n\ndef twice(a):\n    return add(a, a)\n"},
+                                      {"app.py": "def add(a, b):\n    return a + b\n\n\ndef double(a):\n    return add(a, a)\n"}])
+        self.merge = self.git("rev-parse", "HEAD")
+        self.again = self.branch(23, [{"util.py": "X = 2\n"}])
+        self.merge23 = self.git("rev-parse", "HEAD")
+        # As over the network: a local clone would copy every object, the pull requests' own commits too.
+        subprocess.run(["git", "clone", "--quiet", "--no-local", "--single-branch", "--branch", "main", str(self.hub), str(self.repo)], capture_output=True, check=True)
+        alice, bob, carol = ("alice", "Alice"), ("bob", "Bob"), ("carol", "Carol")
+        pulls = [self.pull(21, 9, self.merge, self.last[21], ["app.py"], [
+                     self.thread("app.py", 6, self.first, "2026-09-02T10:00:00Z", alice, "@writer this is `add` twice, call it double? cc @bob", start=5),
+                     self.thread("app.py", 2, self.first, "2026-09-02T10:05:00Z", ("writer", "Writer"), "I meant it"),
+                     self.thread("app.py", 2, self.first, "2026-09-02T10:06:00Z", ("linter[bot]", "Bot"), "style"),
+                     self.thread("app.py", 2, self.first, "2026-09-02T10:07:00Z", carol, "bob was right here", side="LEFT"),
+                     self.thread("app.py", 5, self.last[21], "2026-09-03T09:00:00Z", bob, "better")]),
+                 self.pull(22, 8, self.merge, self.last[21], ["app.py"], [self.thread("app.py", 2, self.first, "2026-09-02T00:00:00Z", ("writer", "Writer"), "mine")]),
+                 self.pull(23, 7, self.merge23, self.again, ["util.py"], [self.thread("util.py", 1, "e" * 40, "2026-09-04T00:00:00Z", carol, "gone"),
+                                                                          self.thread("util.py", 1, self.again, "2026-09-05T00:00:00Z", alice, "why 2?")]),
+                 self.pull(24, 6, self.merge, self.last[21], ["app.py"], [self.thread("app.py", 2, "e" * 40, "2026-09-02T00:00:00Z", alice, "gone")]),
+                 self.pull(25, 5, "f" * 40, self.last[21], ["app.py"], [self.thread("app.py", 2, self.first, "2026-09-02T00:00:00Z", alice, "later")]),
+                 self.pull(26, 4, self.merge, self.last[21], ["app.py"], [self.thread("app.py", 2, self.first, "2026-09-02T00:00:00Z", alice, "big")], total=150),
+                 self.pull(27, 3, self.merge, self.last[21], ["app.py"], [self.thread("util.py", 1, self.first, "2026-09-02T00:00:00Z", alice, "elsewhere")])]
+        (self.root / "pulls.jsonl").write_text("".join(json.dumps(one) + "\n" for one in pulls))
+        self.gh = self.root / "gh"
+        self.gh.write_text(GH.format(python=sys.executable))
+        self.gh.chmod(0o755)
+
+    def git(self, *arguments, folder=None):
+        return subprocess.run(["git", "-C", str(folder or self.hub), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                               *arguments], capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(self, files):
+        for name, text in files.items():
+            (self.hub / name).write_text(text)
+        self.git("add", "--all")
+        self.git("commit", "--quiet", "--message", "work")
+        return self.git("rev-parse", "HEAD")
+
+    def branch(self, number, heads):
+        """A pull request's commits, its last head kept where GitHub keeps it, squashed into main. Returns its first head."""
+        self.git("checkout", "--quiet", "-b", f"pull-{number}")
+        made = [self.commit(files) for files in heads]
+        self.git("update-ref", f"refs/pull/{number}/head", made[-1])
+        self.git("checkout", "--quiet", "main")
+        self.git("merge", "--quiet", "--squash", f"pull-{number}")
+        self.git("commit", "--quiet", "--message", f"Pull {number}")
+        self.git("branch", "--quiet", "-D", f"pull-{number}")
+        self.last = {**getattr(self, "last", {}), number: made[-1]}
+        return made[0]
+
+    @staticmethod
+    def thread(path, line, commit, at, who, words, side="RIGHT", start=None):
+        login, kind = who
+        return {"path": path, "diffSide": side, "originalLine": line, "originalStartLine": start, "comments": {"nodes": [
+            {"author": {"__typename": "Bot" if kind == "Bot" else "User", "login": login}, "body": words, "createdAt": at, "originalCommit": {"oid": commit}}]}}
+
+    @staticmethod
+    def pull(number, day, merge, head, files, threads, total=None):
+        return {"number": number, "title": f"Pull {number}", "mergedAt": f"2026-09-{day:02d}T00:00:00Z", "mergeCommit": {"oid": merge}, "headRefOid": head,
+                "author": {"login": "writer"}, "files": {"totalCount": total or len(files), "nodes": [{"path": path} for path in files]},
+                "reviewThreads": {"nodes": threads}}
+
+    def reviewed(self, wanted=10):
+        return tasks.reviewed("owner/name", self.repo, "2026-09-01", self.root / "heads.git", wanted, gh=str(self.gh), address=str(self.hub))
+
+
+class TestReviewTasks(Reviewed, unittest.TestCase):
+    def test_a_review_task_starts_where_people_first_commented_and_keeps_their_points(self):
+        refs = self.git("for-each-ref", folder=self.repo)
+        found, left = self.reviewed()
+        self.assertEqual([(one["id"], one["start"], one["base"], one["last"]) for one in found],
+                         [("21", self.first, self.base, self.last[21]), ("23", self.again, self.merge, self.again)])
+        task = found[0]
+        # Alice's point, with no one's name in it, and the lines it sits on as they were. Carol's, on the base's side of the
+        # same change, counts too. The author's and a bot's comments are not points; Bob's came on a later head.
+        self.assertEqual(task["points"], [
+            {"path": "app.py", "side": "RIGHT", "start_line": 5, "line": 6, "code": "def twice(a):\n    return add(a, a)",
+             "words": "@someone this is `add` twice, call it double? cc @someone", "at": "2026-09-02T10:00:00Z"},
+            {"path": "app.py", "side": "LEFT", "start_line": 2, "line": 2, "code": "    return a - b", "words": "someone was right here", "at": "2026-09-02T10:07:00Z"}])
+        self.assertEqual((task["later_points"], task["cutoff"], task["merge"], task["files"]), (1, "2026-09-02T10:00:00Z", self.merge, ["app.py"]))
+        # Pull request 23's first reviewed head is gone from GitHub, so it starts at the next one.
+        self.assertEqual([(one["words"], one["code"]) for one in found[1]["points"]], [("why 2?", "X = 2")])
+        self.assertEqual(found[1]["later_points"], 1)
+        self.assertEqual(left, {"has no line comment from a person other than its author": 1, "has no reviewed head that GitHub still has": 1,
+                                "merged after the clone was last fetched": 1, "changes more files than GitHub lists": 1,
+                                "has no point on a file its change touches": 1})
+        self.assertIn("reviewThreads", (self.root / "gh.txt").read_text())
+        # The heads were fetched into the experiment's own store, never into the clone.
+        self.assertNotEqual(subprocess.run(["git", "-C", str(self.repo), "cat-file", "-e", self.first], capture_output=True).returncode, 0)
+        self.assertEqual(self.git("for-each-ref", folder=self.repo), refs)
+        self.assertFalse((self.root / "heads.git" / "FETCH_HEAD").exists())  # which would name where they came from
+        # A copy made from the store holds the start and nothing after it.
+        copy = tasks.workspace(self.root / "heads.git", self.first, self.root / "work" / "21")
+        self.assertEqual(self.git("log", "--format=%H", folder=copy).split(), [self.first, self.base])
+        self.assertIn("def twice", (copy / "app.py").read_text())
+
+    def test_review_tasks_stop_at_as_many_as_wanted(self):
+        found, left = self.reviewed(wanted=1)
+        self.assertEqual(([one["id"] for one in found], left), (["21"], {}))
+
+    def test_a_review_experiment_is_made_with_its_kind_and_tasks(self):
+        with mock.patch.object(tasks, "remote", lambda repo: str(self.hub)):
+            settings = experiments.new("review", self.repo, "owner/name", "2026-09-01", gh=str(self.gh), agents=[{"agent": "Codex"}], tell=lambda words: None, review=True)
+        place = self.root / "atkit" / "experiments" / "review"
+        self.assertEqual((settings["kind"], json.loads((place / "experiment.json").read_text())["kind"]), ("review", "review"))
+        self.assertEqual([one["id"] for one in json.loads((place / "tasks.json").read_text())["tasks"]], ["21", "23"])
+        self.assertTrue((place / "heads.git" / "refs" / "atkit" / "21" / "start").is_file())
+        (place / "experiment.json").write_text(json.dumps({**settings, "recipe": Made.RECIPE}))  # the person filled in the recipe
+        with self.assertRaisesRegex(ValueError, "cannot run reviewers yet"):
+            experiments.go("review", True)
+        # One that fails while it is made leaves nothing behind, so it can be made again.
+        with self.assertRaisesRegex(ValueError, "not installed"):
+            experiments.new("broken", self.repo, "owner/name", gh=str(self.root / "no gh"), agents=[{"agent": "Codex"}], review=True, address=str(self.hub))
+        self.assertFalse((self.root / "atkit" / "experiments" / "broken").exists())
+        # The command line makes one too, fetching from the clone's own GitHub remote, which this clone does not have.
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as said:
+            cli.main(["experiment", "new", "other", "--repo", str(self.repo), "--github", "owner/name", "--agent", "codex", "--kind", "review"])
+        self.assertIn("no upstream or origin remote on GitHub", said.getvalue())
+
+
 class TestExperiments(Made, unittest.TestCase):
     def setUp(self):
         super().setUp()

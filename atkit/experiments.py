@@ -64,9 +64,11 @@ def github(repo):
     return None
 
 
-def new(name, repo, github_name=None, since=SINCE, limit=LIMIT, count=RUNS, wanted=TASKS, agents=None, gh="gh", tell=say):
+def new(name, repo, github_name=None, since=SINCE, limit=LIMIT, count=RUNS, wanted=TASKS, agents=None, gh="gh", tell=say, review=False, address=None):
     """Make an experiment: its settings, the recipe AtKit proposes for the repository, and its tasks, read from GitHub
-    once. `repo` is the repository's clone on this machine. Returns the settings."""
+    once. `repo` is the repository's clone on this machine. A review experiment's tasks are pull requests people
+    commented on, as many as wanted, with the heads they reviewed fetched into the experiment's folder from `address`,
+    by default the clone's own GitHub remote. Returns the settings."""
     place = folder(name)
     if place.exists():
         raise ValueError(f"an experiment named {name} is there already")
@@ -86,15 +88,23 @@ def new(name, repo, github_name=None, since=SINCE, limit=LIMIT, count=RUNS, want
     twice = [name for name, count in Counter(slug(one["name"]) for one in picked).items() if count > 1]
     if twice:
         raise ValueError(f"two setups are both {twice[0]}: give them different models or efforts")
-    kind, recipe = recipes.propose(root)
-    found, left = tasks.made(github_name, root, since, gh)
-    settings = {"repository": root, "github": github_name, "since": since, "limit": limit, "runs": count, "tasks": wanted, "agents": picked, "recipe": recipe}
+    build, recipe = recipes.propose(root)
+    if review:
+        try:
+            found, left = tasks.reviewed(github_name, root, since, place / "heads.git", wanted, gh, address)
+        except BaseException:
+            shutil.rmtree(place, ignore_errors=True)  # half an experiment would stop it being made again
+            raise
+    else:
+        found, left = tasks.made(github_name, root, since, gh)
+    settings = {"repository": root, "github": github_name, **({"kind": "review"} if review else {}), "since": since, "limit": limit, "runs": count,
+                "tasks": wanted, "agents": picked, "recipe": recipe}
     out.replace(place / "experiment.json", settings)
     out.replace(place / "tasks.json", {"tasks": found, "left_out": left})
-    tell(f"Made the experiment {name}: {len(found)} tasks from {github_name}, of the pull requests merged since {since}.")
+    tell(f"Made the experiment {name}: {len(found)} {'review ' if review else ''}tasks from {github_name}, of the pull requests merged since {since}.")
     if left:
         tell("Left out: " + ", ".join(f"{count} {why}" for why, count in sorted(left.items(), key=lambda pair: -pair[1])) + ".")
-    tell(f"The recipe is for {kind}: see it, and change it where it is wrong, in {place / 'experiment.json'}." if kind else
+    tell(f"The recipe is for {build}: see it, and change it where it is wrong, in {place / 'experiment.json'}." if build else
          f"AtKit cannot tell how this repository is built: fill in the recipe in {place / 'experiment.json'}.")
     return settings
 
@@ -220,6 +230,8 @@ def go(name, agents_too, tell=say):
     """Check an experiment's tasks, newest first, until as many pass as it wants; with `agents_too`, run every agent on
     each of them and score the runs too. A task's workspace is built once for all of it and removed after."""
     settings, found = load(name)
+    if settings.get("kind") == "review":
+        raise ValueError(f"{name} is a review experiment, and this AtKit cannot run reviewers yet")
     place, work = folder(name), sources.home() / "work" / name
     repo, recipe = settings["repository"], settings["recipe"]
     made_by()  # before any work, while the files read are the code that runs
