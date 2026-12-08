@@ -100,6 +100,8 @@ def listed(rows, days, gone=()):
 def compared(made):
     """An experiment's results as text: for each setup, the share of runs that solved their task with its range, and
     what else the runs did."""
+    if made.get("kind") == "review":
+        return reviewed(made)
     lines = [f"AtKit experiment {made['experiment']}, on {made['github']}: {made['tasks']} tasks pass the check, of {made['checked']} checked", ""]
     if len(made["scored_by"]) > 1 or "unknown" in made["scored_by"]:
         lines += [f"Its runs were not all scored by one known version of AtKit ({', '.join(made['scored_by'])}), and their rules may differ: "
@@ -124,6 +126,41 @@ def compared(made):
             spread = f" ({one['low']:+.0f} to {one['high']:+.0f})" if one["low"] is not None else " (too few tasks for a range)"
             lines.append(f"{one['first']} against {one['second']}: {one['value']:+.0f} points{spread} on the {one['out_of']} tasks both ran, "
                          + (f"so {one['more']} solved more." if one["more"] else "so it is not clear which solved more."))
+    return "\n".join(lines)
+
+
+def reviewed(made):
+    """A review experiment's results as text: for each reviewer, the share of the people's points its comments raised
+    with its range, the comments backed, and what else its runs did; then the gaps, and whether the judge is checked."""
+    lines = [f"AtKit review experiment {made['experiment']}, on {made['github']}: {made['tasks']} tasks, with {made['points']} points people made", ""]
+    if len(made["scored_by"]) > 1 or "unknown" in made["scored_by"]:
+        lines += [f"Its reviews were not all marked by one known version of AtKit ({', '.join(made['scored_by'])}), and their rules may differ: "
+                  f"atkit experiment rescore {made['experiment']} marks them all again under this one.", ""]
+    rows = [("Reviewer", "Runs", "Points raised", "Range", "Comments backed", "Same points", "Unread", "Stopped", "No answer", "Comments", "Minutes",
+             "Tokens in", "Tokens out")]
+    for one in made["agents"]:
+        share, backed = one["raised"], one["backed"]
+        rows.append((one["setup"] + (" (command)" if one["command"] else ""), str(one["runs"]), "" if share["value"] is None else f"{share['value']:.0f}%",
+                     "" if share["low"] is None else f"{share['low']:.0f} to {share['high']:.0f}", f"{backed['comments']} of {backed['of']}",
+                     "" if one["same"] is None else f"{one['same']['points']} of {one['same']['of']}", str(one["unread"]), str(one["stopped"]), str(one["not_known"]),
+                     *("" if one[key] is None else f"{one[key]:g}" if key in ("comments", "minutes") else str(round(one[key])) for key in ("comments", "minutes", "input", "output"))))
+    widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]))]
+    lines += ["  ".join([row[0].ljust(widths[0])] + [cell.rjust(width) for cell, width in zip(row[1:], widths[1:])]) for row in rows]
+    lines += ["", "Points raised is the share of the points people made that a reviewer's comments raise. Comments backed are its comments that raise "
+              "a point or that the author's later changes back; the rest are not called wrong, since people miss things. Same points counts, of the "
+              "tasks reviewed more than once, the points every run raised or none did. No answer counts the judge's questions it did not answer. "
+              "Comments, minutes and tokens are the middle run's."]
+    if any(one["command"] for one in made["agents"]):
+        lines.append("A command reviewer is trusted: AtKit cannot keep it off GitHub, and its tokens are what it says.")
+    judged = made["judge"]
+    lines += ["", f"The judge is checked: a person agrees with it on {judged['share']:g}% of the {judged['decided']} answers both decide." if judged["checked"] else
+              f"The judge is not checked yet: {judged['labelled']} of the {judged['of'] or experiments.LABELS} answers drawn for a person are labelled"
+              + (f", and they agree on {judged['share']:g}%" if judged["share"] is not None else "") + ". Every count above rests on it."]
+    for one in made["gaps"]:
+        if one["value"] is not None:
+            spread = f" ({one['low']:+.0f} to {one['high']:+.0f})" if one["low"] is not None else " (too few tasks for a range)"
+            lines.append(f"{one['first']} against {one['second']}: {one['value']:+.0f} points{spread} on the {one['out_of']} tasks both reviewed, "
+                         + (f"so {one['more']} raised more." if one["more"] else "so it is not clear which raised more."))
     return "\n".join(lines)
 
 

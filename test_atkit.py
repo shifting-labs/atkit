@@ -3180,8 +3180,6 @@ class TestReviewRuns(Reviewed, unittest.TestCase):
         self.assertTrue((self.place / "runs" / "21" / "house-1.json").is_file())
         experiments.go("rev", False, tell=told.append)
         self.assertEqual(told[-1], "The 2 tasks of a review experiment were checked when it was made.")
-        with self.assertRaisesRegex(ValueError, "cannot score reviews yet"):
-            experiments.results("rev")
 
     def test_saved_reviews_are_marked_again_under_another_atkit_with_no_reviewer(self):
         experiments.go("rev", True, tell=lambda words: None)
@@ -3195,6 +3193,64 @@ class TestReviewRuns(Reviewed, unittest.TestCase):
         self.assertEqual(told, ["Task 21: Codex, run 1, is marked again."])
         self.assertEqual(len(self.briefs()), briefs)  # no reviewer ran
         self.assertEqual(len(self.asked), 3)  # its two points, and its comment that raised none, on a file the author changed later
+
+    def test_results_count_the_points_each_reviewer_raised_and_the_comments_backed(self):
+        experiments.go("rev", True, tell=lambda words: None)
+        # A second run of Codex on task 21 that raises both points: of the two, only Alice's ended alike in both runs.
+        first = self.saved("21", "codex-1")
+        (self.place / "runs" / "21" / "codex-2.json").write_text(json.dumps({**first, "run": 2, "score": {**first["score"], "points": [[1], [2]]}}))
+        made = experiments.results("rev")
+        codex, house = made["agents"]
+        self.assertEqual((made["kind"], made["tasks"], made["points"]), ("review", 2, 3))
+        # Codex raised three of the four points in its two runs of task 21, and nothing in its unread review of task 23.
+        self.assertEqual((codex["runs"], codex["tasks"], codex["raised"]), (3, 2, {"value": 60.0, "low": None, "high": None, "out_of": 5}))
+        self.assertEqual((codex["backed"], codex["same"], codex["unread"], codex["judges"]), ({"comments": 3, "of": 4}, {"points": 1, "of": 2}, 1, ["Stand-in"]))
+        self.assertEqual((house["setup"], house["command"], house["raised"]["value"], house["backed"], house["same"], house["input"]),
+                         ("house", True, 33.3, {"comments": 1, "of": 2}, None, 900))
+        self.assertEqual([(one["first"], one["second"], one["more"]) for one in made["gaps"]], [("Codex", "house", None)])
+        self.assertEqual(made["by_task"][0]["points"][0]["raised_by"], ["Codex", "house"])
+        self.assertEqual(made["by_task"][0]["points"][1]["raised_by"], ["Codex"])
+        self.assertEqual(made["judge"], {"labelled": 0, "of": 0, "decided": 0, "agree": 0, "share": None, "bar": 80, "checked": False})
+        text = cli.compared(made)
+        for words in ("Points raised", "house (command)", "The judge is not checked yet"):
+            self.assertIn(words, text)
+        # An unseen experiment shows the table alone.
+        path = self.place / "experiment.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "unseen": True}))
+        self.assertNotIn("by_task", experiments.results("rev"))
+
+    def test_the_judge_is_checked_against_a_persons_labels(self):
+        experiments.go("rev", True, tell=lambda words: None)
+        calls = experiments.judge_calls("rev")
+        # Codex's review of task 21: two points, each shown with its two comments, and its whole-file comment, which raised none,
+        # against the later rename. House's: its one comment against each point. Task 23's raise and back nothing to ask about.
+        self.assertEqual(len(calls), 7)
+        self.assertEqual(sorted(one["id"] for one in calls if one["judge"]), ["21/codex-1/point-1/comment-1", "21/house-1/point-1/comment-1"])
+        house = self.place / "runs" / "21" / "house-1.json"
+        record = json.loads(house.read_text())
+        record["review"]["comments"][0]["body"] = "call it double, as Claude Code says"
+        house.write_text(json.dumps(record))
+        drawn = experiments.judge_sample("rev", size=4)
+        self.assertEqual(len(drawn), 4)
+        self.assertFalse(any("judge" in one for one in drawn))  # the person labels without the judge's answer
+        self.assertIn("call it double, as the agent says", [one["comment"]["body"] for one in drawn])  # nor knowing which reviewer wrote it
+        # Drawn once and kept, though more runs come.
+        first = self.saved("21", "codex-1")
+        (self.place / "runs" / "21" / "codex-2.json").write_text(json.dumps({**first, "run": 2}))
+        self.assertEqual(experiments.judge_sample("rev", size=4), drawn)
+        yes = {"21/codex-1/point-1/comment-1", "21/house-1/point-1/comment-1"}
+        answers = ["yes" if one["id"] in yes else "no" for one in drawn]
+        answers[answers.index("no")] = "not clear"
+        for one, answer in zip(drawn, answers):
+            self.assertFalse(experiments.judge_agreement("rev")["checked"])
+            experiments.judge_label("rev", one["id"], answer)
+        self.assertEqual(experiments.judge_agreement("rev"), {"labelled": 4, "of": 4, "decided": 3, "agree": 3, "share": 100.0, "bar": 80, "checked": True})
+        experiments.judge_label("rev", next(one["id"] for one in drawn if one["id"] in yes), "no")  # the person sees it otherwise
+        self.assertEqual(experiments.judge_agreement("rev")["checked"], False)
+        with self.assertRaisesRegex(ValueError, "yes"):
+            experiments.judge_label("rev", drawn[0]["id"], "maybe")
+        with self.assertRaisesRegex(ValueError, "not among the questions drawn"):
+            experiments.judge_label("rev", "21/codex-1/point-9/comment-9", "yes")
 
     def test_a_task_that_does_not_build_is_still_reviewed(self):
         path = self.place / "experiment.json"

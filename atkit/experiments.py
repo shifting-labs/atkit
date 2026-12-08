@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-from atkit import kept, lanes, marking, out, recipes, runs, scoring, sources, tasks
+from atkit import judge, kept, lanes, marking, out, recipes, runs, scoring, sources, tasks
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SINCE, LIMIT, RUNS, TASKS = "2026-09-01", 45, 1, 10  # merged since, minutes for a run, runs of each agent on a task, tasks
@@ -29,6 +29,8 @@ AGENTS = {"Claude Code": (runs.claude_code, runs.claude_usage, runs.CLAUDE_ENV, 
           "Codex": (runs.codex, runs.codex_usage, {}, runs.codex_probe, runs.codex_ready)}
 MAKERS = {"Claude Code": "Anthropic", "Codex": "OpenAI"}  # whose models each agent runs, so that another maker's lane judges its reviews
 judges = lanes.available  # the lanes that mark review runs
+LABELS = 30  # the judge's answers a person labels before its counts are trusted
+BAR = 80  # the share, in percent, of those both decide on which the person and the judge must agree
 WORD = re.compile(r"[a-z]+")  # an effort: a model's own name may hold an @, as in vendor@date, but not a plain word after it
 BUSY = 0.5  # the share of the machine's processors in use above which a run waits
 SLEPT = 60  # the seconds the wall clock may run ahead of the steady one before the machine counts as having slept
@@ -501,7 +503,7 @@ def results(name):
     the one the whole range favours, or "not clear"."""
     settings, found = load(name)
     if settings.get("kind") == "review":
-        raise ValueError(f"{name} is a review experiment, and this AtKit cannot score reviews yet")
+        return review_results(name, settings, found)
     place, rows, solved = folder(name), [], {}
     for one in settings["agents"]:
         records = ran(place, one)
@@ -538,3 +540,119 @@ def results(name):
                                  "more": first if low is not None and low > 0 else second if high is not None and high < 0 else None})
     out.replace(place / "results.json", made)
     return made
+
+
+def review_results(name, settings, found):
+    """A review experiment's results, for each reviewer: the share of the people's points its comments raise, with its
+    range across tasks; the share of its comments that raise a point or that the author's later changes back; where it
+    reviewed a task more than once, the points every run raised or no run did; and the middle of its comments, minutes
+    and tokens. Then, for each pair of reviewers, the gap in points raised, and which raised more: the one the whole
+    range favours, or "not clear". Unless the experiment is unseen, each task's points say which reviewers raised them.
+    Every count rests on the judge, whose check is said beside them."""
+    place, rows, raised_by = folder(name), [], {}
+    marked = {one["name"]: [record for record in ran(place, one) if record.get("score")] for one in setups(settings)}
+    for one in setups(settings):
+        records, by_task, marks, backed = marked[one["name"]], {}, {}, 0
+        for record in records:
+            score = record["score"]
+            pair = by_task.setdefault(record["task"], [0, 0])
+            pair[0] += sum(map(bool, score["points"]))
+            pair[1] += len(score["points"])
+            marks.setdefault(record["task"], []).append([bool(numbers) for numbers in score["points"]])
+            backed += len({number for numbers in score["points"] for number in numbers} | set(score["backed"]))
+        repeated = [runs_marks for runs_marks in marks.values() if len(runs_marks) > 1]
+        raised_by[one["name"]] = by_task
+        rows.append({"setup": one["name"], "command": "command" in one, "runs": len(records), "tasks": len(by_task),
+                     "raised": out.ranged(kept.ranged(list(by_task.values())), sum(pair[1] for pair in by_task.values())),
+                     "backed": {"comments": backed, "of": sum(record["score"]["comments"] for record in records)},
+                     "same": {"points": sum(len(set(point)) == 1 for runs_marks in repeated for point in zip(*runs_marks)),
+                              "of": sum(len(runs_marks[0]) for runs_marks in repeated)} if repeated else None,
+                     "unread": sum(not record["review"] for record in records), "stopped": sum(record["stopped"] for record in records),
+                     "not_known": sum(record["score"]["not_known"] for record in records),
+                     "judges": sorted({record["score"]["judge"] for record in records if record["score"]["judge"]}),
+                     "comments": middle(record["score"]["comments"] for record in records),
+                     **{key: middle(record.get(field) for record in records) for key, field in (("minutes", "seconds"), ("input", "input"), ("output", "output"))}})
+        if rows[-1]["minutes"] is not None:
+            rows[-1]["minutes"] = round(rows[-1]["minutes"] / 60, 1)
+    scorers = sorted({record.get("scored_by") or "unknown" for one in setups(settings) for record in ran(place, one)})
+    made = {"experiment": name, "github": settings["github"], "kind": "review", "tasks": len(found["tasks"]), "points": sum(len(task["points"]) for task in found["tasks"]),
+            "scored_by": scorers, "agents": rows, "gaps": [], "judge": judge_agreement(name)}
+    names = [one["name"] for one in setups(settings)]
+    for at, first in enumerate(names):
+        for second in names[at + 1:]:
+            points, low, high = gap(raised_by[first], raised_by[second])
+            made["gaps"].append({"first": first, "second": second, **out.ranged((points, low, high), len(set(raised_by[first]) & set(raised_by[second]))),
+                                 "more": first if low is not None and low > 0 else second if high is not None and high < 0 else None})
+    if not settings.get("unseen"):
+        made["by_task"] = [{"task": task["id"], "title": task["title"], "points": [
+            {"path": point["path"], "line": point["line"], "words": point["words"],
+             "raised_by": sorted({setup for setup, records in marked.items() for record in records if record["task"] == task["id"] and record["score"]["points"][at]})}
+            for at, point in enumerate(task["points"])]} for task in found["tasks"]]
+    out.replace(place / "results.json", made)
+    return made
+
+
+def judge_calls(name):
+    """Every question the judge answered on a review experiment's saved runs, with its answer as it stands: whether one
+    comment raises one point it was shown with, or whether the author's later changes back one comment that raised
+    none. Each has an id that stays the same when the runs are marked again."""
+    settings, found = load(name)
+    place, by_id = folder(name), {task["id"]: task for task in found["tasks"]}
+    calls = []
+    for one in setups(settings):
+        for record in ran(place, one):
+            task, score = by_id.get(record["task"]), record.get("score")
+            if not task or not score or not record["review"]:
+                continue
+            run = f"{record['task']}/{slug(record['setup'])}-{record['run']}"
+            comments = dict(enumerate(record["review"]["comments"], start=1))
+            for at, point in enumerate(task["points"]):
+                calls += [{"id": f"{run}/point-{at + 1}/comment-{number}", "asks": "raised", "point": point, "comment": comment, "judge": number in score["points"][at]}
+                          for number, comment in comments.items() if comment["path"] == point["path"] or not comment["line"]]
+            raised = {number for numbers in score["points"] for number in numbers}
+            for number, comment in comments.items():
+                changes = "" if number in raised else marking.later(place / "heads.git", task, comment["path"])
+                if changes.strip():
+                    calls.append({"id": f"{run}/comment-{number}", "asks": "backed", "comment": comment, "changes": changes, "judge": number in score["backed"]})
+    return calls
+
+
+def judge_sample(name, size=LABELS):
+    """The judge's answers a person labels, drawn once with a fixed seed and kept: half that it said yes to and half no,
+    as far as there are, in a mixed order. Each comes without the judge's answer and with no reviewer's name in its
+    words, for a host to show: the point and the comment, or the comment and the later changes."""
+    path = folder(name) / "judge-labels.json"
+    if not path.is_file():
+        calls, rng = judge_calls(name), random.Random(kept.SEED)
+        yes, no = [one for one in calls if one["judge"]], [one for one in calls if not one["judge"]]
+        drawn = rng.sample(yes, min(len(yes), size // 2))
+        drawn += rng.sample(no, min(len(no), size - len(drawn)))
+        rng.shuffle(drawn)
+        out.replace(path, {"drawn": [{**{key: value for key, value in one.items() if key != "judge"},
+                                      "comment": {**one["comment"], "body": judge.blind(one["comment"]["body"])}} for one in drawn], "answers": {}})
+    return json.loads(path.read_text(encoding="utf-8"))["drawn"]
+
+
+def judge_label(name, call, answer):
+    """Keep a person's answer to one drawn question: "yes", "no" or "not clear"."""
+    if answer not in ("yes", "no", "not clear"):
+        raise ValueError('an answer is "yes", "no" or "not clear"')
+    path = folder(name) / "judge-labels.json"
+    held = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {"drawn": []}
+    if call not in {one["id"] for one in held["drawn"]}:
+        raise ValueError(f"{call} is not among the questions drawn for labels")
+    out.replace(path, {**held, "answers": {**held["answers"], call: answer}})
+
+
+def judge_agreement(name):
+    """How often the person and the judge, as its answers stand now, agree on the drawn questions both decide. The
+    judge is checked once every drawn question is labelled, at least LABELS where there are as many, and they agree
+    on at least BAR percent."""
+    path = folder(name) / "judge-labels.json"
+    held = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {"drawn": [], "answers": {}}
+    now = {one["id"]: one["judge"] for one in judge_calls(name)} if held["answers"] else {}
+    decided = [(answer == "yes", now[call]) for call, answer in held["answers"].items() if answer != "not clear" and call in now]
+    agree = sum(person == judged for person, judged in decided)
+    share = round(100 * agree / len(decided), 1) if decided else None
+    return {"labelled": len(held["answers"]), "of": len(held["drawn"]), "decided": len(decided), "agree": agree, "share": share, "bar": BAR,
+            "checked": bool(held["drawn"]) and len(held["answers"]) == len(held["drawn"]) and share is not None and share >= BAR}
