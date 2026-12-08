@@ -46,6 +46,76 @@ def brief(task):
     return "\n\n".join([*issues, LINE]) + "\n"
 
 
+REVIEW = """Review the change from commit {base} to commit {start} in this repository, as a reviewer of its pull request:
+`git diff {base} {start}` shows it, and `git log {base}..{start}` its commits. Comment on what should change in it, as
+you would on the pull request's lines. You may read any file, and build and run the tests; the network is not available.
+Do not change the code: what you change is thrown away.
+
+Write your review to .atkit/review.json as JSON in the shape GitHub takes to create a review:
+{{"commit_id": "{start}", "body": "<words on the whole change, or nothing>", "comments": [{{"path": "<file>", "line": <its line at {start}>, "side": "RIGHT", "body": "<your comment>"}}]}}
+A comment on several lines adds "start_line". A comment on a removed line has "side": "LEFT" and its line at {base}.
+Write the file even when you have no comment.
+"""
+
+
+def review_brief(task):
+    """What a reviewer agent is told: where the change is, and where its review goes, the same for every agent. No
+    pull request text: a description may have been edited after the review."""
+    return REVIEW.format(base=task["base"], start=task["start"])
+
+
+def review(copy, start):
+    """What a reviewer wrote in its copy's .atkit/review.json, as ({"body", "comments", "usage"}, None), each comment
+    with its place and words, or (None, why) where it cannot be read. A comment with no file or no words is left out,
+    and counted in "dropped"."""
+    try:
+        written = json.loads((Path(copy) / ".atkit" / "review.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, "it wrote no review"
+    except (OSError, ValueError):
+        return None, "its review is not JSON"
+    if not isinstance(written, dict) or not isinstance(written.get("comments", []), list):
+        return None, "its review is not in GitHub's shape"
+    if written.get("commit_id") != start:
+        return None, f"its review is of {str(written.get('commit_id') or 'no commit')[:12]}, not of the start"
+
+    def number(value):
+        return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+    comments = [{"path": one["path"], "start_line": number(one.get("start_line")) or number(one.get("line")), "line": number(one.get("line")),
+                 "side": "LEFT" if one.get("side") == "LEFT" else "RIGHT", "body": one["body"]}
+                for one in written.get("comments") or [] if isinstance(one, dict) and isinstance(one.get("path"), str) and isinstance(one.get("body"), str)
+                and one["path"].strip() and one["body"].strip()]
+    usage = written.get("usage") if isinstance(written.get("usage"), dict) else {}
+    return {"body": written["body"] if isinstance(written.get("body"), str) else "", "comments": comments, "dropped": len(written.get("comments") or []) - len(comments),
+            "usage": {name: usage[name] for name in ("input", "output") if number(usage.get(name))}}, None
+
+
+def command(argv, task, github, prepared, folder, kept, recipe, limit=LIMIT):
+    """Run a person's own reviewer on a review task, in a copy of the task's prepared workspace made in `folder`, which
+    must not be there yet. It is told what an agent is told, through its environment, and writes its review where an
+    agent does; what it prints is kept in `kept` with .log added. Everything it started is stopped when it ends or its
+    time runs out. AtKit cannot sandbox a program it does not know. Returns what was measured; the copy is left."""
+    copy = tasks.cloned(prepared, folder)
+    told = {"ATKIT_REPOSITORY": github, "ATKIT_PULL": str(task["pull"]), "ATKIT_BASE": task["base"], "ATKIT_START": task["start"], "ATKIT_CUTOFF": task["cutoff"],
+            "ATKIT_OUT": str(copy / ".atkit" / "review.json")}
+    Path(f"{kept}.log").parent.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    with open(f"{kept}.log", "wb") as out:
+        one = subprocess.Popen(argv, cwd=copy, env={**outside(recipes.environment(recipe, copy)), **told}, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                               start_new_session=True)
+        try:
+            code, stopped = one.wait(timeout=limit), False
+        except subprocess.TimeoutExpired:
+            code, stopped = None, True
+        finally:
+            lanes.stop(one.pid)
+            one.wait()
+    tasks.git(copy, "add", "--all")
+    return {"seconds": round(time.monotonic() - started, 1), "stopped": stopped, "exit": code,
+            "files": len(tasks.git(copy, "diff", "--cached", "--name-only", task["start"]).splitlines())}
+
+
 def claude_code(model=None, effort=None):
     """How Claude Code runs a task, with this model and effort or else its own defaults: with only the repository's own settings and none of the person's, no MCP server, the
     tools that read, edit and run commands and its subagents and no others, its sandbox on for every command with no
@@ -214,18 +284,19 @@ def events(path):
                 yield event
 
 
-def run(argv, usage, task, prepared, folder, kept, recipe, limit=LIMIT, env=None, source=None):
+def run(argv, usage, task, prepared, folder, kept, recipe, limit=LIMIT, env=None, source=None, told=None):
     """Run an agent's command line on a task, in a copy of the task's prepared workspace made in `folder`, which must
-    not be there yet. The brief goes to its input, and what it prints is kept in `kept` with .jsonl added, its final
-    change as a diff with .diff. `usage` reads tokens and calls from what it printed. Everything the agent started is
-    stopped when it ends or its time runs out. Returns what was measured, and whether what it printed names `source`,
-    the repository the task came from, which holds the answer. The copy is left for scoring."""
+    not be there yet. The brief, `told` or else the task's own, goes to its input, and what it prints is kept in `kept`
+    with .jsonl added, its final change as a diff with .diff. `usage` reads tokens and calls from what it printed.
+    Everything the agent started is stopped when it ends or its time runs out. Returns what was measured, and whether
+    what it printed names `source`, the repository the task came from, which holds the answer. The copy is left for
+    scoring."""
     copy = tasks.cloned(prepared, folder)
     printed, change = Path(f"{kept}.jsonl"), Path(f"{kept}.diff")
     printed.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     with tempfile.TemporaryFile() as given, open(printed, "wb") as out:
-        given.write(brief(task).encode())
+        given.write((told or brief(task)).encode())
         given.seek(0)
         one = subprocess.Popen(argv, cwd=copy, env={**outside(recipes.environment(recipe, copy)), **(env or {})}, stdin=given, stdout=out, stderr=subprocess.STDOUT,
                                start_new_session=True)

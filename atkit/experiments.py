@@ -97,7 +97,7 @@ def new(name, repo, github_name=None, since=SINCE, limit=LIMIT, count=RUNS, want
             raise
     else:
         found, left = tasks.made(github_name, root, since, gh)
-    settings = {"repository": root, "github": github_name, **({"kind": "review"} if review else {}), "since": since, "limit": limit, "runs": count,
+    settings = {"repository": root, "github": github_name, **({"kind": "review", "reviewers": []} if review else {}), "since": since, "limit": limit, "runs": count,
                 "tasks": wanted, "agents": picked, "recipe": recipe}
     out.replace(place / "experiment.json", settings)
     out.replace(place / "tasks.json", {"tasks": found, "left_out": left})
@@ -139,9 +139,14 @@ def ran(place, setup):
             if re.fullmatch(rf"{re.escape(slug(setup['name']))}-\d+", path.stem)]
 
 
+def setups(settings):
+    """Every setup of an experiment: its agents, then the person's own reviewers, which a review experiment may hold."""
+    return settings["agents"] + settings.get("reviewers", [])
+
+
 def done(place, task, settings):
-    """Whether every run of a task is scored."""
-    return all((place / "runs" / task["id"] / f"{slug(one['name'])}-{run}.json").is_file() for one in settings["agents"] for run in range(1, settings["runs"] + 1))
+    """Whether every run of a task is saved."""
+    return all((place / "runs" / task["id"] / f"{slug(one['name'])}-{run}.json").is_file() for one in setups(settings) for run in range(1, settings["runs"] + 1))
 
 
 @contextmanager
@@ -231,7 +236,7 @@ def go(name, agents_too, tell=say):
     each of them and score the runs too. A task's workspace is built once for all of it and removed after."""
     settings, found = load(name)
     if settings.get("kind") == "review":
-        raise ValueError(f"{name} is a review experiment, and this AtKit cannot run reviewers yet")
+        return reviews(name, settings, found, agents_too, tell)
     place, work = folder(name), sources.home() / "work" / name
     repo, recipe = settings["repository"], settings["recipe"]
     made_by()  # before any work, while the files read are the code that runs
@@ -358,6 +363,84 @@ def attempt(name, settings, task, prepared, one, run, here, log, tell):
     tell(f"Task {task['id']}: {one['name']} {'solved it' if scored['solved'] else 'did not solve it'}.")
 
 
+def reviews(name, settings, found, agents_too, tell):
+    """Run every setup of a review experiment on its tasks, the newest first, as many as it wants, saving each review as
+    it comes. Its tasks were checked when it was made, so a check has nothing more to do. A task that does not build at
+    its start is still reviewed, without a build: a reviewer can read code it cannot run."""
+    wanted = found["tasks"][:settings["tasks"]]
+    if not agents_too:
+        tell(f"The {len(wanted)} tasks of a review experiment were checked when it was made.")
+        return
+    place, work = folder(name), sources.home() / "work" / name
+    heads, recipe = place / "heads.git", settings["recipe"]
+    made_by()  # before any work, while the files read are the code that runs
+    with alone():
+        for agent, model, effort in dict.fromkeys((one["agent"], one["model"], one["effort"]) for one in settings["agents"]):
+            checked_network(agent, model, effort, work, tell)
+        for task in wanted:
+            if done(place, task, settings):
+                continue
+            here, log = work / task["id"], place / "logs" / f"{task['id']}.log"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            shutil.rmtree(here, ignore_errors=True)
+            free(tell)
+            tell(f"Task {task['id']}: building it at the commit its reviewers first commented on.")
+            try:
+                def built():
+                    shutil.rmtree(here / "start", ignore_errors=True)
+                    ready = tasks.ready(task, heads, recipe, here / "start", log)
+                    if ready:
+                        return ready
+                    shutil.rmtree(here / "start", ignore_errors=True)
+                    tell(f"Task {task['id']} does not build at its start, so it is reviewed without a build.")
+                    return tasks.workspace(heads, task["start"], here / "start")
+                prepared = awake(built, tell, f"Task {task['id']}: the machine slept while it was built, so it is built again.")
+                for one in setups(settings):
+                    for run in range(1, settings["runs"] + 1):
+                        review_attempt(name, settings, task, prepared, one, run, here, tell)
+            finally:
+                shutil.rmtree(here, ignore_errors=True)
+
+
+def review_attempt(name, settings, task, prepared, one, run, here, tell):
+    """One setup's review of a task, saved, unless it is saved already. An agent is given the review brief; the person's
+    own reviewer, a command, gets the same through its environment and says its own tokens."""
+    place = folder(name)
+    saved = place / "runs" / task["id"] / f"{slug(one['name'])}-{run}.json"
+    if saved.is_file():
+        return
+    if "command" in one:
+        argv, usage, env, version = one["command"], None, None, None
+    else:
+        argv_of, usage, env, *_ = AGENTS[one["agent"]]
+        argv = argv_of(one["model"], one["effort"])
+        if not argv:
+            raise ValueError(f"{one['agent']} is not installed on this machine")
+        version = runs.version(argv)
+    free(tell)
+    made = {"agent_version": version, "harness": runs.harness(place / "heads.git", task["start"]), "ran_by": made_by()}
+    tell(f"Task {task['id']}: {one['name']} reviews it, run {run}, for up to {settings['limit']} minutes.")
+    copy = here / f"{slug(one['name'])}-{run}" / settings["github"].split("/")[1]
+
+    def once():
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if "command" in one:
+                measured = runs.command(argv, task, settings["github"], prepared, copy, saved.with_suffix(""), settings["recipe"], settings["limit"] * 60)
+            else:
+                measured = runs.run(argv, usage, task, prepared, copy, saved.with_suffix(""), settings["recipe"], settings["limit"] * 60, env, settings["repository"],
+                                    runs.review_brief(task))
+            return measured, runs.review(copy, task["start"])
+        finally:
+            shutil.rmtree(copy.parent, ignore_errors=True)
+    measured, (written, why) = awake(once, tell, f"Task {task['id']}: the machine slept during {one['name']}'s review, so it runs again.")
+    if "command" in one and written:
+        measured = {**measured, **written["usage"]}
+    out.replace(saved, {"task": task["id"], "setup": one["name"], **{key: one.get(key) for key in ("agent", "model", "effort", "command")}, "run": run,
+                        "limit": settings["limit"], **made, **measured, "review": written, "unread": why})
+    tell(f"Task {task['id']}: {one['name']} " + (f"wrote {len(written['comments'])} comments." if written else f"left no review: {why}."))
+
+
 def gap(first, second):
     """How many points more of their tasks the first setup solved than the second, on the tasks both ran, from each
     one's {task: [solved, runs]}, as (points, low, high). The range says where the gap could lie had other tasks come:
@@ -386,6 +469,8 @@ def results(name):
     all ended alike. Then, for each pair of setups, the gap in their solved shares with its range, and which solved more:
     the one the whole range favours, or "not clear"."""
     settings, found = load(name)
+    if settings.get("kind") == "review":
+        raise ValueError(f"{name} is a review experiment, and this AtKit cannot score reviews yet")
     place, rows, solved = folder(name), [], {}
     for one in settings["agents"]:
         records = ran(place, one)

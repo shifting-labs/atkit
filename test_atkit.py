@@ -2704,6 +2704,11 @@ if os.environ.get("ATKIT_TEST_PROBE") and "atkit-probe.txt" in brief:
 print(os.environ.get("ATKIT_TEST_SAY", ""))
 if os.environ.get("ATKIT_TEST_MODE") == "nothing":
     sys.exit(0)
+if os.environ.get("ATKIT_TEST_MODE") == "review":
+    open(".atkit/review.json", "w").write(os.environ["ATKIT_TEST_REVIEW"])
+    open("app.py", "a").write("# looked\\n")
+    print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 50, "cached_input_tokens": 0, "output_tokens": 5}}}}))
+    sys.exit(0)
 if os.environ.get("ATKIT_TEST_MODE") == "hang":
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     open(os.environ["ATKIT_TEST_CHILD"], "w").write(str(child.pid))
@@ -3073,12 +3078,10 @@ class TestReviewTasks(Reviewed, unittest.TestCase):
         with mock.patch.object(tasks, "remote", lambda repo: str(self.hub)):
             settings = experiments.new("review", self.repo, "owner/name", "2026-09-01", gh=str(self.gh), agents=[{"agent": "Codex"}], tell=lambda words: None, review=True)
         place = self.root / "atkit" / "experiments" / "review"
-        self.assertEqual((settings["kind"], json.loads((place / "experiment.json").read_text())["kind"]), ("review", "review"))
+        saved = json.loads((place / "experiment.json").read_text())
+        self.assertEqual((settings["kind"], saved["kind"], saved["reviewers"]), ("review", "review", []))  # where the person adds their own reviewers
         self.assertEqual([one["id"] for one in json.loads((place / "tasks.json").read_text())["tasks"]], ["21", "23"])
         self.assertTrue((place / "heads.git" / "refs" / "atkit" / "21" / "start").is_file())
-        (place / "experiment.json").write_text(json.dumps({**settings, "recipe": Made.RECIPE}))  # the person filled in the recipe
-        with self.assertRaisesRegex(ValueError, "cannot run reviewers yet"):
-            experiments.go("review", True)
         # One that fails while it is made leaves nothing behind, so it can be made again.
         with self.assertRaisesRegex(ValueError, "not installed"):
             experiments.new("broken", self.repo, "owner/name", gh=str(self.root / "no gh"), agents=[{"agent": "Codex"}], review=True, address=str(self.hub))
@@ -3087,6 +3090,103 @@ class TestReviewTasks(Reviewed, unittest.TestCase):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as said:
             cli.main(["experiment", "new", "other", "--repo", str(self.repo), "--github", "owner/name", "--agent", "codex", "--kind", "review"])
         self.assertIn("no upstream or origin remote on GitHub", said.getvalue())
+
+
+REVIEWER = """import json, os, subprocess
+head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+told = {name: os.environ[name] for name in ("ATKIT_REPOSITORY", "ATKIT_PULL", "ATKIT_BASE", "ATKIT_START", "ATKIT_CUTOFF")}
+open(os.environ["ATKIT_OUT"], "w").write(json.dumps({"commit_id": os.environ["ATKIT_START"], "body": json.dumps({**told, "head": head, "out": os.environ["ATKIT_OUT"]}),
+                                                     "comments": [{"path": "app.py", "line": 6, "body": "call it double"}, {"path": "app.py", "body": ""}, "not one"],
+                                                     "usage": {"input": 900, "output": 40}}))
+"""
+
+
+class TestReviewRuns(Reviewed, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        (self.root / "bin").mkdir()
+        for name in ("codex", "claude"):
+            (self.root / "bin" / name).write_text(AGENT.format(python=sys.executable))
+            (self.root / "bin" / name).chmod(0o755)
+        review = {"commit_id": self.first, "body": "", "comments": [{"path": "app.py", "start_line": 5, "line": 6, "side": "RIGHT", "body": "name it double"},
+                                                                    {"path": "app.py", "line": True, "body": "a whole file"}, {"body": "no file"}]}
+        environ = mock.patch.dict(os.environ, {"PATH": str(self.root / "bin") + os.pathsep + os.environ["PATH"], "ATKIT_TEST_RECORD": str(self.root / "agent.jsonl"),
+                                               "ATKIT_TEST_PROBE": "blocked", "ATKIT_TEST_MODE": "review", "ATKIT_TEST_REVIEW": json.dumps(review)})
+        environ.start()
+        self.addCleanup(environ.stop)
+        busy = mock.patch.object(experiments, "BUSY", 10 ** 6)  # the machine counts as free
+        busy.start()
+        self.addCleanup(busy.stop)
+        (self.root / "reviewer.py").write_text(REVIEWER)
+        self.house = [sys.executable, str(self.root / "reviewer.py")]
+        settings = experiments.new("rev", self.repo, "owner/name", "2026-09-01", gh=str(self.gh), agents=[{"agent": "Codex"}], tell=lambda words: None, review=True,
+                                   address=str(self.hub))
+        self.place = self.root / "atkit" / "experiments" / "rev"
+        # The person filled in the recipe, and added their own reviewer.
+        (self.place / "experiment.json").write_text(json.dumps({**settings, "recipe": Made.RECIPE, "reviewers": [{"name": "house", "command": self.house}]}))
+
+    def saved(self, task, stem):
+        return json.loads((self.place / "runs" / task / f"{stem}.json").read_text())
+
+    def briefs(self):
+        return [one["brief"] for one in map(json.loads, (self.root / "agent.jsonl").read_text().splitlines()) if "brief" in one and "review.json" in one["brief"]]
+
+    def test_every_setup_reviews_each_task_and_its_review_is_kept(self):
+        told = []
+        experiments.go("rev", True, tell=told.append)
+        codex = self.saved("21", "codex-1")
+        self.assertEqual(codex["review"], {"body": "", "comments": [{"path": "app.py", "start_line": 5, "line": 6, "side": "RIGHT", "body": "name it double"},
+                                                                    {"path": "app.py", "start_line": None, "line": None, "side": "RIGHT", "body": "a whole file"}],
+                                           "dropped": 1, "usage": {}})
+        # The change it left is counted and thrown away; its tokens are its own events'.
+        self.assertEqual((codex["unread"], codex["files"], codex["input"], codex["output"], codex["agent"]), (None, 1, 50, 5, "Codex"))
+        # Task 23 starts elsewhere, so that same review is not of its start.
+        self.assertEqual((self.saved("23", "codex-1")["review"], self.saved("23", "codex-1")["unread"]), (None, f"its review is of {self.first[:12]}, not of the start"))
+        briefs = self.briefs()
+        self.assertEqual(len(briefs), 2)
+        self.assertIn(f"git diff {self.base} {self.first}", briefs[0])
+        for words in ("Pull 21", "double?", "someone"):  # no pull request text, and nothing people said
+            self.assertNotIn(words, briefs[0])
+        # The person's own reviewer is told the same through its environment, in a copy at the start.
+        house = self.saved("21", "house-1")
+        said = json.loads(house["review"]["body"])
+        self.assertEqual({key: value for key, value in said.items() if key != "out"}, {"ATKIT_REPOSITORY": "owner/name", "ATKIT_PULL": "21", "ATKIT_BASE": self.base,
+                                                                                       "ATKIT_START": self.first, "ATKIT_CUTOFF": "2026-09-02T10:00:00Z", "head": self.first})
+        self.assertTrue(said["out"].endswith(os.path.join(".atkit", "review.json")))
+        self.assertEqual((house["review"]["comments"], house["review"]["dropped"], house["input"], house["output"], house["command"], house["agent_version"]),
+                         ([{"path": "app.py", "start_line": 6, "line": 6, "side": "RIGHT", "body": "call it double"}], 2, 900, 40, self.house, None))
+        self.assertIn("Task 21: house wrote 1 comments.", told)
+        # Run again, it finds every review saved and runs nothing, but a review that went missing runs again.
+        (self.place / "runs" / "21" / "house-1.json").unlink()
+        experiments.go("rev", True, tell=told.append)
+        self.assertEqual(len(self.briefs()), 2)
+        self.assertTrue((self.place / "runs" / "21" / "house-1.json").is_file())
+        experiments.go("rev", False, tell=told.append)
+        self.assertEqual(told[-1], "The 2 tasks of a review experiment were checked when it was made.")
+        with self.assertRaisesRegex(ValueError, "cannot score reviews yet"):
+            experiments.results("rev")
+
+    def test_a_task_that_does_not_build_is_still_reviewed(self):
+        path = self.place / "experiment.json"
+        settings = json.loads(path.read_text())
+        path.write_text(json.dumps({**settings, "recipe": {**Made.RECIPE, "prepare": "exit 1"}, "tasks": 1, "reviewers": []}))
+        told = []
+        experiments.go("rev", True, tell=told.append)
+        self.assertIn("Task 21 does not build at its start, so it is reviewed without a build.", told)
+        self.assertEqual(len(self.saved("21", "codex-1")["review"]["comments"]), 2)
+
+    def test_a_reviewer_is_stopped_when_its_time_runs_out_and_a_missing_review_says_why(self):
+        task = json.loads((self.place / "tasks.json").read_text())["tasks"][0]
+        prepared = tasks.workspace(self.place / "heads.git", task["start"], self.root / "prepared")
+        (self.root / "hang.py").write_text("import time\ntime.sleep(60)\n")
+        measured = runs.command([sys.executable, str(self.root / "hang.py")], task, "owner/name", prepared, self.root / "copy", self.root / "kept", Made.RECIPE, limit=1)
+        self.assertEqual((measured["stopped"], measured["exit"], measured["files"]), (True, None, 0))
+        self.assertLess(measured["seconds"], 30)
+        self.assertEqual(runs.review(self.root / "copy", task["start"]), (None, "it wrote no review"))
+        (self.root / "copy" / ".atkit" / "review.json").write_text("{not json")
+        self.assertEqual(runs.review(self.root / "copy", task["start"]), (None, "its review is not JSON"))
+        (self.root / "copy" / ".atkit" / "review.json").write_text(json.dumps({"commit_id": task["start"], "comments": "none"}))
+        self.assertEqual(runs.review(self.root / "copy", task["start"]), (None, "its review is not in GitHub's shape"))
 
 
 class TestExperiments(Made, unittest.TestCase):
