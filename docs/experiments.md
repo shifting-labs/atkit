@@ -147,3 +147,124 @@ there.
   does.
 - A pull request's test that calls code the fix adds does not build at the start. In Java that stops every test of the
   module, so the task is left out.
+
+## Review experiments
+
+A review experiment compares code reviewers on pull requests people already reviewed. Each reviewer comments on the
+code those people first commented on, and a judge compares its comments with what they said and with what the author
+changed before the merge.
+
+```sh
+atkit experiment new reviews --repo /path/to/clone --kind review
+atkit experiment run reviews
+atkit experiment results reviews
+```
+
+### Tasks
+
+`new` reads the pull requests merged since `--since`, newest first, until it has `--tasks` of them. It leaves out a pull
+request that:
+
+- has no line comment from a person other than its author, since comments from bots do not count;
+- changes more than 100 files;
+- was merged after the clone was last fetched;
+- has no reviewed head that GitHub still has;
+- has no point on a file its change touches.
+
+A task starts at the head of the first review that left a line comment, so its reviewers see the code people saw and
+nothing they wrote. `new` fetches that head, and the pull request's last head, from GitHub into the experiment's own
+`heads.git`, never into your clone. Where GitHub no longer has the first reviewed head, as after a force-push, the next
+one is used. The base is where the start left the branch it merged into, and a reviewer reviews the change from the
+base to the start. The tasks need no build to be checked, so `check` has nothing to do.
+
+### The answer key
+
+- **Points:** the first comment of each line thread written on the start by a person other than the author, kept with
+  its place, the code its lines held, and its words with no one's name in them.
+- **Later changes:** the author's change from the start to the pull request's last head, on its own files.
+
+### Reviewers
+
+Every setup reviews each task in a copy at its start: a new repository with the history up to it and no remote. An agent
+runs in its sandbox with no network, as for a coding task. Its brief names the base and the start and says where its
+review goes. It holds no pull request text, since a description may have been edited after the review. A change an
+agent leaves in its copy is counted and thrown away. A task that does not build at its start is reviewed without a
+build.
+
+Your own reviewer is a command, added to `reviewers` in `experiment.json`:
+
+```json
+"reviewers": [{"name": "house-reviewer", "command": ["node", "/path/to/review.mjs"]}]
+```
+
+It runs in its copy with the time limit. Its environment holds `ATKIT_REPOSITORY` (owner/name), `ATKIT_PULL`,
+`ATKIT_BASE`, `ATKIT_START`, `ATKIT_CUTOFF` and `ATKIT_OUT`. `ATKIT_CUTOFF` is when the first review was written, so a
+reviewer that remembers past work can leave out what it learned later.
+
+Every reviewer writes its review to `.atkit/review.json` in its copy, which is `ATKIT_OUT` for a command, in the shape
+GitHub takes to create a review:
+
+```json
+{"commit_id": "<the start>", "body": "", "comments": [{"path": "src/cache.py", "line": 42, "side": "RIGHT", "body": "this drops the last entry"}],
+ "usage": {"input": 1200000, "output": 30000}}
+```
+
+A comment on several lines adds `start_line`, and one on a removed line has `"side": "LEFT"` and its line at the base.
+`usage` is not GitHub's: a command may add it, since AtKit cannot count the tokens of a program it does not know. A
+review of another commit, or one that cannot be read, counts as a run with no comments, and its record says why. The
+review's `body` is kept but not judged.
+
+### The judge
+
+A model judges each review, through Claude Code or Codex: one of another maker than the reviewer's agent where both are
+installed. It is asked two questions.
+
+1. **Raised?** For each point, which of the review's comments on the same file, or with no line, raise it. A comment
+   raises a point when an author who acted on that comment alone would make the change the person asked for, or answer
+   the question they asked.
+2. **Backed?** For each comment that raised no point, on a file the author changed later, whether those changes fix
+   what the comment says.
+
+Each answer must quote the comment or the changed line it rests on, or it counts as no, as does an answer the judge is
+unsure of. The judge never sees which reviewer wrote a comment: agents' and models' names become "the agent". A
+question the judge gives no answer to counts as no, and is counted.
+
+### Results
+
+| Column | What it counts |
+| --- | --- |
+| Points raised, Range | the share of the people's points a reviewer's comments raise, and its range, drawn by task |
+| Comments backed | the share of its comments that raise a point or that a later change backs |
+| Same points | where it reviewed a task more than once, the points every run raised or none did |
+| Unread | runs whose review could not be read |
+| Stopped | runs the time limit stopped |
+| No answer | questions the judge did not answer |
+| Comments, minutes, tokens | the middle run's |
+
+The comments that are not backed are not called wrong: people miss things, and no one has looked at them. Below the
+table, one line for each pair of reviewers gives the gap in points raised, as for coding experiments. `results.json`
+also lists each task's points and the reviewers that raised them, unless `experiment.json` says `"unseen": true`: an
+unseen experiment shows its totals alone, so that its tasks can check a change chosen on others.
+
+`rescore` asks the judge again about the reviews another AtKit marked. No reviewer runs.
+
+### Checking the judge
+
+The judge's counts are trusted only once a person agrees with it, and until then `results` says the judge is not
+checked. A host shows the questions through three functions in `atkit.experiments`:
+
+- `judge_sample(NAME)` draws 30 of the judge's answers once, half yes and half no, and gives them without the answers;
+- `judge_label(NAME, ID, ANSWER)` keeps the person's "yes", "no" or "not clear";
+- `judge_agreement(NAME)` says how often the two agree where both decide.
+
+The judge is checked when every drawn answer is labelled and the two agree on 80% or more.
+
+### Limits of review experiments
+
+- Only line threads are points. Review bodies and conversation comments are not, and a point raised in a file other
+  than the person's is not matched.
+- A rename or a new feature in the later changes backs no comment, since the judge must say the change fixes what the
+  comment says. Where the target branch was merged into the pull request, its changes to the same files mix in.
+- A command reviewer is trusted. AtKit cannot keep it off GitHub, and its tokens are what it says.
+- Each task is a full review for each reviewer, and each review asks the judge once for each point and once for each
+  comment left over.

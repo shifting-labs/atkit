@@ -46,6 +46,10 @@ atkit experiment results NAME
 Each `--agent` is a setup: an agent with its model and effort. With two runs of each, the results say how often a setup
 repeats its own result, and name the better setup only when the gap is wider than chance.
 
+With `--kind review`, an experiment compares code reviewers instead: each reviews the code people first commented on in
+a merged pull request, and a judge counts the people's points it raised and the comments the author's later changes
+back. A reviewer is a setup, or a command of your own that writes its review in the shape GitHub takes.
+
 ## Try it
 
 AtKit needs Python 3.11 or newer, and Git. Its tests run on Linux and macOS, and have not run on Windows.
