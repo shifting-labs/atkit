@@ -37,7 +37,8 @@ your repository uses. An experiment is kept in `~/.atkit/experiments/NAME`, or u
 Its results are saved as soon as they are made, so a stopped experiment goes on where it stopped when it runs again.
 One experiment runs at a time, and it waits for the machine to be free before it builds each task. A build, a check, a
 run or a scoring that the machine slept through is done again, since tests that wait on a server fail across a sleep;
-a Mac sleeps when its lid is closed.
+a Mac sleeps when its lid is closed. A build that fails while the machine cannot reach the network stops the experiment
+and leaves its task as it was, since the build needs the network.
 
 ## Tasks
 

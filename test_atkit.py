@@ -3477,6 +3477,17 @@ class TestExperiments(Made, unittest.TestCase):
         experiments.go("demo", False, tell=self.told.append)
         self.assertEqual(["check" in task for task in json.loads(path.read_text())["tasks"]], [True, False, False])
 
+    def test_a_build_that_fails_with_no_network_stops_and_leaves_the_task_as_it_was(self):
+        place = self.made(tasks=1, recipe={**self.RECIPE, "prepare": "exit 1"})
+        with mock.patch.object(experiments, "online", return_value=False), self.assertRaises(ValueError) as stopped:
+            experiments.go("demo", False, tell=self.told.append)
+        self.assertIn("Task 13 did not build, and this machine cannot reach the network", str(stopped.exception))
+        self.assertEqual(["check" in task for task in json.loads((place / "tasks.json").read_text())["tasks"]], [False, False, False])
+        self.assertEqual(list((self.root / "atkit" / "work" / "demo").iterdir()), [])
+        with mock.patch.object(experiments, "online", return_value=True):  # with the network there, it is the task that does not build
+            experiments.go("demo", False, tell=self.told.append)
+        self.assertEqual(json.loads((place / "tasks.json").read_text())["tasks"][0]["check"], {"left_out": "it does not build at its starting point"})
+
     def test_running_scores_every_agent_on_each_task_and_goes_on_after_a_stop(self):
         place = self.made(tasks=1)
         experiments.go("demo", True, tell=self.told.append)

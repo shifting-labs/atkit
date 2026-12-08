@@ -14,6 +14,7 @@ from pathlib import Path
 import random
 import re
 import shutil
+import socket
 import statistics
 import subprocess
 import sys
@@ -235,6 +236,15 @@ def checked_network(agent, model, effort, place, tell):
         raise ValueError(f"{' '.join(filter(None, (agent, model, effort)))} does not run as set, so no run started: {why}")
 
 
+def online():
+    """Whether this machine reaches GitHub, as a sign that the network a build needs is there."""
+    try:
+        socket.create_connection(("github.com", 443), 10).close()
+    except OSError:
+        return False
+    return True
+
+
 def go(name, agents_too, tell=say):
     """Check an experiment's tasks, newest first, until as many pass as it wants; with `agents_too`, run every agent on
     each of them and score the runs too. A task's workspace is built once for all of it and removed after."""
@@ -268,6 +278,10 @@ def go(name, agents_too, tell=say):
                     return tasks.ready(task, repo, recipe, here / "start", log)
                 prepared = awake(built, tell, f"Task {task['id']}: the machine slept while it was built, so it is built again.")
                 if not prepared:
+                    # A build fetches what it needs: with the network gone, its failure says nothing of the task.
+                    if not online():
+                        raise ValueError(f"Task {task['id']} did not build, and this machine cannot reach the network its build needs, so the "
+                                         "experiment stopped there and the task is as it was: run it again once the network is back")
                     task["check"] = {"left_out": "it does not build at its starting point"}
                 elif "check" not in task:
                     tell(f"Task {task['id']}: checking that its tests fail before its fix and pass after.")
