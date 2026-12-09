@@ -2482,8 +2482,9 @@ class Made:
         self.repo = self.root / "repo"
         self.repo.mkdir()
         (self.root / "gitconfig").write_text("")  # git's own defaults, such as the name of a new repository's first branch
+        # These commits come within one second and keep app.py's size, which is all Python's saved bytecode checks.
         environ = mock.patch.dict(os.environ, {"ATKIT_TEST_GH_RECORD": str(self.root / "gh.txt"), "ATKIT_TEST_PULLS": str(self.root / "pulls.jsonl"),
-                                               "GIT_CONFIG_GLOBAL": str(self.root / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1"})
+                                               "GIT_CONFIG_GLOBAL": str(self.root / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1", "PYTHONDONTWRITEBYTECODE": "1"})
         environ.start()
         self.addCleanup(environ.stop)
         self.git("init", "--quiet", "--initial-branch=main")
@@ -2855,8 +2856,9 @@ class TestRuns(Made, unittest.TestCase):
                 with mock.patch.dict(os.environ, {"ATKIT_TEST_PROBE": answer}):
                     self.assertEqual(runs.claude_probe(folder, model="model-a"), found)
                 self.assertFalse((folder / "atkit-probe.txt").exists())
+            wanted = runs.claude_code("model-a")[1:]
         call = self.calls()[0]
-        self.assertEqual((call["argv"][1:], call["session"], call["memory"]), (runs.claude_code("model-a")[1:], None, "1"))
+        self.assertEqual((call["argv"][1:], call["session"], call["memory"]), (wanted, None, "1"))
         self.assertIn(shlex.quote(runs.PROBE), call["brief"])
 
     def test_the_network_check_runs_a_command_in_codexs_sandbox_as_a_run_has_it(self):
@@ -3403,6 +3405,7 @@ class TestExperiments(Made, unittest.TestCase):
         for name in ("codex", "claude"):
             (self.root / "bin" / name).write_text(AGENT.format(python=sys.executable))
             (self.root / "bin" / name).chmod(0o755)
+        (self.root / "bin" / "gh").symlink_to(self.gh)
         environ = mock.patch.dict(os.environ, {"ATKIT_HOME": str(self.root / "atkit"), "PATH": str(self.root / "bin") + os.pathsep + os.environ["PATH"],
                                                "ATKIT_TEST_RECORD": str(self.root / "agent.jsonl"), "ATKIT_TEST_PROBE": "blocked"})
         environ.start()
