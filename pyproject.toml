@@ -1,6 +1,6 @@
 [project]
 name = "agent-test-kit"
-version = "0.0.4"
+version = "0.0.5"
 description = "An agent test kit: test coding agents on the work they really did"
 readme = "README.md"
 license = "Apache-2.0"
