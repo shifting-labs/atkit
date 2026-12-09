@@ -1,6 +1,6 @@
 # AtKit: testing coding agents on the work they really did
 
-*This is a draft. It sets out the whole design. Its findings are expected, and none has been tested yet. [What works today](../README.md#what-works-today) says what is built.*
+*This is a draft. It sets out the whole design. Most of its findings are expected and not tested yet; Sections 4.1 and 4.2 report the first checks. [What works today](../README.md#what-works-today) says what is built.*
 
 ## Abstract
 
@@ -44,7 +44,7 @@ These benchmarks establish both ways of scoring a review that AtKit uses, the ju
 
 RepoAgentBench \[10\], CodeProbe \[11\] and SelfBench \[12\] turn a repository's merged pull requests into tasks. The code is pinned at the commit before the change, the pull request's own tests or tests written for it decide a run, and agents run in isolation. CodeProbe reports the difference between two configurations with a confidence interval, and SelfBench sets accuracy against cost for each model and harness.
 
-This group is the closest to AtKit's experiments, which pin and isolate their cases in the same way. The difference is where the cases come from and what they are tied to. These tools draw tasks from the repository's history. AtKit draws them from the agent's own results that were not kept, and ties each experiment to the numbers it measures in daily use.
+This group is the closest to AtKit's experiments, which pin and isolate their cases in the same way, and which also replay merged pull requests. The difference is what else the cases come from and what they are tied to. AtKit also draws them from the agent's own results that were not kept, and ties each experiment to the numbers it measures in daily use.
 
 ### 2.5 Studies of instruction files
 
@@ -176,9 +176,9 @@ Improve answers two questions: did a change help, and which setup is better on t
 
 **The change check.** A change is a new model, a new effort, a new `setup` name, a new version of the harness, or a change the user notes by hand. AtKit finds the first four in the events. For each change it compares the days before with the days since, on the numbers of Measure: the kept share, the cost per kept result, the share of turns completed, the messages a task needed, and the share of calls that failed. The comparison is like with like (Section 3.5). Its verdict is one of three: helped, worse, or not clear.
 
-**Cases from real work.** A result that was not kept becomes a case, together with the person's fix: the repository frozen at the task's base commit, the ask, and the fix as the answer key. A reviewed pull request gives a second kind of case: the repository at the commit its reviewers first commented on, with their comments and the author's later changes as the key. A case's input is exported as plain files with their hashes, so every run sees the same input.
+**Cases from real work.** A result that was not kept becomes a case, together with the person's fix: the repository frozen at the task's base commit, the ask, and the fix as the answer key. A reviewed pull request gives a second kind of case: the repository at the commit its reviewers first commented on, with their comments and the author's later changes as the key. A merged pull request that names the issue it fixed gives a third: the repository at the commit before it, the issue as the ask, and the pull request's own tests as the key. A case's input is exported as plain files with their hashes, so every run sees the same input.
 
-**Experiments.** An experiment runs each case under each setup several times. A setup is an agent with a model and an effort. Each run records what made it: the agent's version, the model it named, the rules files in the repository at the start with a fingerprint, and the version of AtKit that ran and scored it. Runs scored by different versions of AtKit are not compared as they stand: each is scored again from the change it saved, with no agent. A scorer marks each run against the answer key, and AtKit defines two, after the test-based \[8\] and the judge-based \[7, 9\] benchmarks of Section 2.3. The test scorer runs the tests that the person's fix added or changed. The judge scorer asks a model whether the run raised each of the reviewer's points, and whether the author's later changes back each of its other comments, as \[7\] infers issues from follow-up commits. The judge is checked before it is trusted: a person labels a sample of its calls without seeing its answers, and the experiment reports how often the two agree.
+**Experiments.** An experiment runs each case under each setup several times. A setup is an agent with a model and an effort. Each run records what made it: the agent's version, the model it named, the rules files in the repository at the start with a fingerprint, and the version of AtKit that ran and scored it. Runs scored by different versions of AtKit are not compared as they stand: each is scored again from the change it saved, with no agent. A scorer marks each run against the answer key, and AtKit defines two, after the test-based \[8\] and the judge-based \[7, 9\] benchmarks of Section 2.3. The test scorer runs the tests that the person's fix or the pull request added or changed, with the existing tests of the modules it changed, which must still pass. The judge scorer asks a model whether the run raised each of the reviewer's points, and whether the author's later changes back each of its other comments, as \[7\] infers issues from follow-up commits. The judge is checked before it is trusted: a person labels a sample of its calls without seeing its answers, and the experiment reports how often the two agree.
 
 **Unseen cases.** A case whose answer anyone has read while tuning is a tuning case. An experiment marked unseen shows only each setup's totals and ranges, never a single run or comment. After three changes chosen on the same unseen cases, those cases are replaced.
 
@@ -354,7 +354,7 @@ Four rules govern the test:
 - **Small samples said plainly.** With 30 labels, an agreement of 80% could lie anywhere from about 63% to 90%. Finding 1 gives a first number, not a final one.
 - **Tuned here, checked elsewhere.** AtKit's rules were shaped on the first application's data. Findings 1 to 4 therefore show that it works where it was tuned. Findings 5 and 7 use a second source that it was not built on.
 
-The full results of such a test are the data of the team that ran it, and they stay with that team. This paper sets out the method, so that any team can run the same test on its own work. Section 4.1 reports, as counts alone, a first check of finding 1.
+The full results of such a test are the data of the team that ran it, and they stay with that team. This paper sets out the method, so that any team can run the same test on its own work. Section 4.1 reports, as counts alone, a first check of finding 1, and Section 4.2 a first experiment of Section 3.3 on public code.
 
 ### 4.1 A first check
 
@@ -371,6 +371,19 @@ Each count is of the results that both AtKit and the person decided, with a 95% 
 Most of the gap lies in one place. The lines called 17 results not kept, and the person called 10 of them kept. The person labelled from the words alone and could not see how much of the code had been redone. Counting each result the lines call not kept as the lines say, the share with the judge is 36 of 41, 88%.
 
 The judge read the person's words for the 42 results the lines left open. It found 4 of the 7 results the person called not kept and the lines did not, and it made 2 results not kept that the person called kept.
+
+### 4.2 A first experiment
+
+Claude Code and Codex, each at its own default model and effort, replayed the merged pull requests of a large open-source Java repository. Of 14 pull requests checked, 10 became tasks; the tests of the other 4 call code their fix adds, so they do not build before it. Each run started at the commit before its pull request, read only the issue, had no network, and stopped after 45 minutes. Each agent ran every task twice. A run solved its task when every test of the pull request passed and no existing test of the modules the pull request changed broke. One version of AtKit scored all 40 runs.
+
+| Setup | Solved | Same result |
+| --- | --- | --- |
+| Claude Code | 12 of 20 runs, 60% (30 to 85) | 8 of 10 tasks |
+| Codex | 12 of 20 runs, 60% (30 to 90) | 10 of 10 tasks |
+
+Same result counts the tasks where both runs of a setup ended alike. The gap between the two setups is 0 points, with a range of −30 to +30, so it is not clear which solved more.
+
+Both setups solved 4 tasks in every run and failed 2 in every run. Codex solved one task in both runs that Claude Code solved in neither, and Claude Code did the same on another. Claude Code's two runs ended differently on 2 tasks, so one run of each setup could have named either as better. The middle run took Claude Code 3.1 minutes and Codex 1.6. Ten tasks leave ranges this wide: telling these two setups apart needs more tasks.
 
 ## 5 Limitations
 
