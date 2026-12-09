@@ -3504,7 +3504,7 @@ class TestExperiments(Made, unittest.TestCase):
         self.assertEqual({key: record[key] for key in ("agent_version", "harness", "ran_by", "scored_by", "model_used")},
                          {"agent_version": "9.9.9 (stand-in)", "harness": {"files": [], "fingerprint": None}, "ran_by": experiments.made_by(),
                           "scored_by": experiments.made_by(), "model_used": None})
-        self.assertRegex(experiments.made_by(), r"^\d+\.\d+\.\d+( at [0-9a-f]+(-dirty)?)?$")
+        self.assertRegex(experiments.made_by(), r"^(\d+\.\d+\.\d+|unknown)( at [0-9a-f]+(-dirty)?)?$")  # unknown in a checkout that was never built
         self.assertEqual(record["score"], {"built": True, "solved": True, "passed": 2, "of": 2, "regressions": [], "removed": 0,
                                            "own": {"files": 1, "new": 1, "fail_at_start": 1, "pass_at_merge": 1}})
         called = [json.loads(line) for line in (self.root / "agent.jsonl").read_text().splitlines()]
