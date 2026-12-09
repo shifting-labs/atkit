@@ -374,7 +374,7 @@ The judge read the person's words for the 42 results the lines left open. It fou
 
 ### 4.2 A first experiment
 
-Claude Code and Codex, each at its own default model and effort, replayed the merged pull requests of a large open-source Java repository. Of 14 pull requests checked, 10 became tasks; the tests of the other 4 call code their fix adds, so they do not build before it. Each run started at the commit before its pull request, read only the issue, had no network, and stopped after 45 minutes. Each agent ran every task twice. A run solved its task when every test of the pull request passed and no existing test of the modules the pull request changed broke. One version of AtKit scored all 40 runs.
+Claude Code and Codex, each at its own default model and effort, replayed the merged pull requests of Trino \[18\], a large open-source SQL query engine written in Java. Of 14 pull requests checked, 10 became tasks; the tests of the other 4 call code their fix adds, so they do not build before it. Each run started at the commit before its pull request, read only the issue, had no network, and stopped after 45 minutes. Each agent ran every task twice. A run solved its task when every test of the pull request passed and no existing test of the modules the pull request changed broke. One version of AtKit scored all 40 runs.
 
 | Setup | Solved | Same result |
 | --- | --- | --- |
@@ -418,3 +418,4 @@ The test covers one project, and several parts of the design rest on signals tha
 15. A. Griffiths. Measuring AGENTS.md: What Five Runs Show That One Doesn't. Agentic AI Foundation, 22 July 2026. [aaif.io](https://aaif.io/blog/measuring-agents-md-what-five-runs-show-that-one-doesn-t)
 16. B. Efron. Bootstrap methods: another look at the jackknife. The Annals of Statistics, 7(1):1-26, 1979.
 17. W. J. Conover. Practical Nonparametric Statistics, third edition. Wiley, 1999.
+18. Trino Software Foundation. Trino: a distributed SQL query engine. [github.com/trinodb/trino](https://github.com/trinodb/trino)
