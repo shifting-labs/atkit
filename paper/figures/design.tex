@@ -1,0 +1,20 @@
+% The design (Figure 1): readers fill one event format, the three parts read it, and results not kept return as cases.
+\begin{tikzpicture}[font=\footnotesize, >=Stealth, node distance=6mm and 5mm,
+    box/.style={draw, rounded corners=2pt, align=center, inner sep=4pt, text width=4.2cm, minimum height=8mm},
+    part/.style={box, minimum height=15mm},
+    wide/.style={box, text width=14.2cm}]
+  \node[box] (otel) {OpenTelemetry spans};
+  \node[box, right=of otel] (logs) {Agent logs};
+  \node[box, right=of logs] (service) {Internal agent service logs};
+  \node[wide, below=of logs] (format) {\textbf{One event format}\\Readers fill it, and a harness can also write it directly};
+  \node[part, below=of format.south -| otel, anchor=north] (measure) {\textbf{Measure}\\time, calls and leads\\was each result kept?};
+  \node[part, below=of format.south -| logs, anchor=north] (improve) {\textbf{Improve}\\did a change help?\\same cases, every setting};
+  \node[part, below=of format.south -| service, anchor=north] (guard) {\textbf{Guard}\\replay a permission policy\\one record per change};
+  \node[wide, below=13mm of improve] (decision) {\textbf{A decision with its evidence}\\every number with the range it could lie in};
+  \foreach \source in {otel, logs, service} \draw[->] (\source) -- (\source |- format.north);
+  \foreach \part in {measure, improve, guard} {
+    \draw[->] (format.south -| \part) -- (\part);
+    \draw[->] (\part) -- (\part |- decision.north);
+  }
+  \draw[->] ([xshift=-8mm]measure.south east) -- ++(0,-4mm) -| node[pos=0.25, below] {results not kept become cases} ([xshift=8mm]improve.south west);
+\end{tikzpicture}

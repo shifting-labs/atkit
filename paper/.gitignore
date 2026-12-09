@@ -1,0 +1,7 @@
+# Build output of main.tex
+/main.pdf
+/main.aux
+/main.bbl
+/main.blg
+/main.log
+/main.out

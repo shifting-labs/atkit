@@ -1,0 +1,765 @@
+% Build from this folder: tectonic -X compile main.tex
+% arXiv does not run BibTeX, so its upload needs main.bbl: tectonic -X compile --keep-intermediates main.tex
+\documentclass[sigconf,nonacm]{acmart}
+
+\usepackage{tabularx}
+% Table cells set ragged right, so narrow columns need no hyphens.
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\usepackage{listings}
+\lstset{basicstyle=\ttfamily\scriptsize, columns=fullflexible, keepspaces, breaklines, breakatwhitespace=false, frame=none,
+  postbreak=\mbox{\textcolor{gray}{$\hookrightarrow$}\space}, xleftmargin=0pt, aboveskip=6pt, belowskip=6pt}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+
+% A long name such as call_start may break after its underscore, as it cannot hyphenate.
+\newcommand{\code}[1]{\begingroup\renewcommand{\_}{\textunderscore\allowbreak}\texttt{#1}\endgroup}
+% Lets a line with an unbreakable citation or code name stretch instead of running into the margin.
+\setlength{\emergencystretch}{2em}
+
+\begin{document}
+
+\title{AtKit: Testing Coding Agents on the Work They Really Did}
+
+% The byline and affiliation are decided before submission.
+\author{[Author name]}
+\affiliation{%
+  \institution{[Affiliation]}
+  \country{[Country]}}
+
+\begin{abstract}
+A coding agent reports its own work as ready, and that report is the only quality signal most of its users have.
+Public benchmarks say little about a team's own code, a change of model, prompt or tool is judged by impression, and permissions are granted by guess.
+We present AtKit, a common test kit for coding agents that any harness and any team can use.
+AtKit closes the distance between what an agent claims and what really happened, so a team can tell whether its agents' work was kept as they left it, whether a change to its setup helped, and what its agents were allowed to do.
+Three ideas guide it.
+An agent is judged by the work it really did for its user, not by a score on someone else's tasks.
+The evidence a team needs is already in its own work, so nothing has to leave its machines.
+And an honest answer carries its uncertainty, so ``not clear'' is a valid result.
+We set out the design and the findings we expect, each with the test that decides it.
+\end{abstract}
+
+\keywords{coding agents, evaluation, benchmarks, agent logs, mining software repositories, permissions, bootstrap}
+
+\maketitle
+
+\noindent\emph{This is a draft. It sets out the whole design. Most of its findings are expected and not tested yet; Sections~\ref{sec:first-check} and~\ref{sec:first-experiment} report the first checks. What is built is listed at \url{https://github.com/shifting-labs/atkit\#what-works-today}.}
+
+% ---------------------------------------------------------------------------
+\section{The Problem}
+\label{sec:problem}
+
+A team that uses coding agents cannot tell, from its own work, how good those agents are.
+Four gaps cause this.
+
+\textbf{Ready is the agent's own word.}
+An agent ends a task by reporting its change ready.
+Nothing checks that report against what followed: whether a test passed after the last edit, whether tests were weakened so that they pass, whether a person had to correct the work, or whether the change was reworked or reverted before it was merged.
+A quiet wrong answer costs more than a slow one, and it is the answer nobody counts.
+
+\textbf{Public benchmarks measure other people's code.}
+A benchmark fixes its tasks, its languages and its repositories.
+A team whose code is in a rare language, or built on a private framework, learns little from a score on public projects.
+The team's own history holds better evidence: real tasks, real fixes and real review comments.
+
+\textbf{Setup changes go unchecked.}
+Users switch models, raise the effort, edit instruction files and add tools, and judge each change by impression.
+The tasks before and after a change are different tasks, often run with different models, so a plain comparison of averages misleads.
+An agent also does not behave the same way twice, so one run on each side decides nothing~\cite{griffiths2026fiveruns}.
+
+\textbf{Permissions are set by guess.}
+A user answers approval requests one at a time, or writes allow rules without seeing what a rule would have let through on the requests already made.
+
+AtKit closes these gaps with what the user already has: the agent's logs and the repository's history.
+
+% ---------------------------------------------------------------------------
+\section{Related Work}
+\label{sec:related}
+
+Earlier work falls into five groups.
+Each gives part of what a team needs, and none of the works read here joins an agent's claim to what happened after it.
+
+\subsection{Viewers of Agent Logs}
+
+Several tools read the session logs that coding agents already keep on the user's machine, and show them there.
+RunWhy~\cite{runwhy} replays a session and can diagnose where its time went.
+agentlog~\cite{agentlog} writes a daily digest, and marks a project done only when the log holds a receipt such as a commit, a push or a release.
+agtrace~\cite{agtrace} is a live monitor of the context window, the cost and the turns.
+agentsview~\cite{agentsview} offers search and dashboards of tokens, cost, tool use and activity across many agents.
+sniffly~\cite{sniffly} shows usage and a breakdown of errors for one agent.
+
+These tools show what happened inside a session.
+None of them describes a check of what followed the agent's claim, a comparison before and after a change of setup, or a replay of permission rules.
+AtKit reads the same logs and adds those three.
+
+\subsection{Telemetry}
+
+The OpenTelemetry conventions for generative AI~\cite{otel2026genai} give an agent's run a shared shape: a span for the agent's invocation, with child spans for each model call and each tool run that carry the model, the token counts and the duration.
+Coding agents export metrics and log events in this shape, and content such as prompts is captured only when the user turns it on.
+The uses the conventions name are cost and latency, and they carry no judgement of the work.
+AtKit takes such telemetry as one of its sources.
+
+\subsection{Public Benchmarks for Code Review}
+\label{sec:review-benchmarks}
+
+ReviewBench~\cite{zhou2026reviewbench} holds 219 pull requests from 187 repositories in 19 languages.
+Its answer key joins human review comments, issues inferred from follow-up commits, static analysis and the findings of several models, each validated by a model grader under a published rubric.
+Engineers who did not build the set agreed with its labels 96.6\% of the time.
+c-CRAB~\cite{zhang2026ccrab} turns 234 human review comments on 184 pull requests into tests, and scores a review by whether a coding agent that follows it makes those tests pass.
+Four review tools together passed about 40\% of them.
+SWE-PRBench~\cite{kumar2026sweprbench} scores models against human review comments on 350 pull requests with a model judge, and reports that eight models found 15\% to 31\% of the issues people had flagged when given the diff alone.
+
+These benchmarks establish both ways of scoring a review that AtKit uses, the judge and the test.
+They score a fixed public set, and a team's own code is outside it.
+
+\subsection{Benchmarks Built from One's Own Repository}
+
+RepoAgentBench~\cite{repoagentbench}, CodeProbe~\cite{codeprobe} and SelfBench~\cite{selfbench} turn a repository's merged pull requests into tasks.
+The code is pinned at the commit before the change, the pull request's own tests or tests written for it decide a run, and agents run in isolation.
+CodeProbe reports the difference between two configurations with a confidence interval, and SelfBench sets accuracy against cost for each model and harness.
+
+This group is the closest to AtKit's experiments, which pin and isolate their cases in the same way, and which also replay merged pull requests.
+The difference is what else the cases come from and what they are tied to.
+AtKit also draws them from the agent's own results that were not kept, and ties each experiment to the numbers it measures in daily use.
+
+\subsection{Studies of Instruction Files}
+
+Three works ask whether a repository's instruction file changes what an agent does, and their answers differ.
+Lulla et al.~\cite{lulla2026agentsmd} ran one agent on 124 small merged pull requests from 10 repositories, with the file and without it.
+With the file the median run was 28.6\% shorter and wrote 16.6\% fewer output tokens.
+Correctness was not scored.
+Gloaguen et al.~\cite{gloaguen2026agentsmd} measured task success on 438 tasks across four pairs of agent and model.
+Such files did not significantly improve success, and they raised cost by more than 20\%.
+Griffiths~\cite{griffiths2026fiveruns} reports that a single run on each side pointed the wrong way, and that the medians of five runs reversed it.
+
+Together these show that the effect depends on the repository, the agent and the measure, and that one run decides nothing.
+A team therefore has to measure its own change, which is what AtKit's change check and experiments are for.
+
+\subsection{Position}
+
+AtKit does not claim the viewer, the telemetry, the mined task or either way of scoring as new.
+Its contribution is to join them over one event format: a label taken from what followed the agent's claim, a check of each change in real use with honest ranges, cases cut from the user's own failures, and a replay of permissions.
+
+% ---------------------------------------------------------------------------
+\section{Design}
+\label{sec:design}
+
+AtKit has one input, three parts and five rules.
+
+The input is a stream of events that a harness writes while its agents work (Section~\ref{sec:format}).
+Measure turns the events and the repository's history into numbers and labels (\ref{sec:measure}).
+Improve uses them to check changes and to compare setups (\ref{sec:improve}).
+Guard uses them to test permission rules and to keep a record of each change (\ref{sec:guard}).
+Section~\ref{sec:report} describes the report, and Section~\ref{sec:use} shows two ways to use AtKit.
+
+Five rules hold in every part:
+\begin{enumerate}
+  \item \textbf{Real work first.} Every number comes from work an agent really did for its user, or from a case cut from that work.
+  \item \textbf{Nothing leaves.} AtKit reads logs and git on the user's machine. A saved result holds names, counts and times, and never a prompt, a command line, a path or code. Guard calls no model. Measure calls one only when the user switches its judge on, and Improve only through the lane the user chooses.
+  \item \textbf{Honest numbers.} A number states what it counts and the range it could lie in. A value that is not known is shown as not known, never as zero.
+  \item \textbf{A decision at the end.} Every report and every page ends in a decision with its evidence.
+  \item \textbf{One format.} Every part reads the same events, so AtKit does not depend on one harness.
+\end{enumerate}
+
+\begin{figure*}[t]
+  \centering
+  \input{figures/design}
+  \caption{Readers turn each source into one event format, and the three parts read it. A result that was not kept returns to Improve as a new case.}
+  \Description{Three sources, OpenTelemetry spans, agent logs and internal agent service logs, feed one event format. The format feeds Measure, Improve and Guard, and each part ends in a decision with its evidence. An arrow from Measure back to Improve says that results not kept become cases.}
+  \label{fig:design}
+\end{figure*}
+
+\subsection{The Event Format}
+\label{sec:format}
+
+An event is one JSON object on one line of a file.
+A harness appends events as its agents work, one file for each task.
+AtKit reads one file at a time and keeps only the results, so its memory holds one task and never the whole history.
+Every event carries four fields: \code{kind}, \code{task}, \code{turn}, and \code{at}, the time in UTC.
+Table~\ref{tab:kinds} lists the kinds.
+
+\begin{table*}[t]
+  \caption{The kinds of event, each with the fields of its own.}
+  \label{tab:kinds}
+  \small
+  \begin{tabularx}{\textwidth}{@{}lL{4.2cm}Y@{}}
+    \toprule
+    Kind & Says & Its own fields \\
+    \midrule
+    \code{turn\_start} & A turn began & \code{provider}, \code{model}, \code{effort}, \code{setup}, \code{started\_by}, \code{agent\_session} \\
+    \code{turn\_end} & A turn ended & \code{outcome}: completed, failed, stopped or interrupted \\
+    \code{message} & The person sent a message & \code{mode}: start, queued or steer \\
+    \code{call\_start} & A command or a tool call began & \code{id}, \code{type}: command, tool or subagent, \code{name}, and \code{line} for a command \\
+    \code{call\_end} & That call ended & \code{id}, \code{failed}, \code{exit}, \code{wrote}, \code{files}, \code{added}, \code{removed}, \code{characters} \\
+    \code{ask} & The agent asked the person to allow something & \code{id}, \code{what}: command, file or other \\
+    \code{answer} & The ask was settled & \code{id}, \code{outcome}: allowed, denied or ran out \\
+    \code{usage} & The tokens a turn or a model call spent & \code{input}, \code{cached\_input}, \code{output}, \code{cost} \\
+    \code{result} & The agent reported its work & \code{ready}, \code{commit}, \code{implied}, \code{repo} \\
+    \code{stage} & The work entered a stage on its way & \code{stage}, \code{done} \\
+    \bottomrule
+  \end{tabularx}
+\end{table*}
+
+\begin{lstlisting}
+{"kind": "call_start", "task": "t1", "turn": 3, "at": "2026-11-29T10:01:40Z", "id": "c7", "type": "command", "name": "pytest", "line": "pytest tests/test_rows.py"}
+{"kind": "call_end", "task": "t1", "turn": 3, "at": "2026-11-29T10:02:07Z", "id": "c7", "failed": false, "exit": 0, "wrote": false}
+{"kind": "result", "task": "t1", "turn": 3, "at": "2026-11-29T10:02:30Z", "ready": true, "commit": "4f2a9c1"}
+\end{lstlisting}
+
+Eleven points fix how the format is read:
+\begin{itemize}
+  \item \textbf{Names, not text.} \code{name} is a program or a tool name without its arguments. A command's name with a space or a slash in it is refused, because it holds more than the program. A reader that cannot tell the program plainly from a command line says that it is unnamed. \code{line} is the one field that holds free text. It stays in the events on the user's machine, where Guard reads it in memory, and no saved result copies it.
+  \item \textbf{Setup.} \code{setup} is a short name the harness gives to the instructions and the tools a turn ran with, so a change to either gives a new name.
+  \item \textbf{Writes.} \code{wrote} says whether a call could have changed a file: yes, no or not known. Where it is not known, a command or a subagent may have written, and a tool did not, because the tools that write say so. A call that wrote may name the files it wrote. Like the command line, those paths stay in the events on the user's machine, and no saved result copies them. It may also name the lines it added and removed, each as a short fingerprint of the line's text: enough to tell whether a line is still there, and not enough to read it. With each added line it may give a sketch of the text, which tells a line edited a little from a new one and is not enough to read it either. An agent also writes notes and scratch files that lie in no repository, or that their repository ignores. Those are not the work: writing one does not count as the last write before a check, and its lines are not followed.
+  \item \textbf{Line fingerprints.} Every language must give a line the same fingerprint. A line ends at a line feed. Spaces, tabs, carriage returns, vertical tabs and form feeds are taken off both its ends, and a line with fewer than eight characters (Unicode code points) left is not followed. The fingerprint is the first ten hexadecimal digits, in lower case, of the SHA-1 of what is left, in UTF-8. It names a line and protects nothing. The sketch of a line is 64 bits, written as 16 hexadecimal digits: each different run of three characters in what is left gives the first eight bytes of the SHA-1 of its UTF-8 as a number, and a bit is set where it is set in more than half of those numbers. Two lines whose sketches differ in 12 bits or fewer count as one line edited a little.
+  \item \textbf{Outcomes.} A call ends where its outcome is known. A call the agent sends to the background returns at once, so its \code{call\_end} is written when the harness reports how it went. Until then the call has no end, and no analysis counts it. A harness may say with \code{check} whether a call is a build or a test, and where it says nothing the program's name decides.
+  \item \textbf{Required kinds.} Only \code{turn\_start}, \code{turn\_end}, \code{call\_start}, \code{call\_end} and \code{result} are required. Each analysis names the kinds it needs, and a turn that lacks one is ``not known'' for that analysis.
+  \item \textbf{Other kinds.} Agents differ, so a harness may write kinds of its own, and any value for a call's \code{type}. AtKit passes them through untouched and its report counts the kinds it did not read, so a misspelled kind shows up as a count and is never read as nothing having happened.
+  \item \textbf{Implied results.} Some agents log no claim that the work is ready. For those, the work a person asked for counts as one result, marked \code{implied}, at the point where the agent last stopped by itself before the person wrote again or the task ended. A harness often starts a turn by itself, with a notice that a background job has finished, a reminder or a summary. Such a turn goes on with the same work and does not end it. Work that changed no file of a repository gives no result: a note or a scratch file alone is not work that was called ready. Nor does work the agent was still doing when the person wrote. Reports count implied results apart.
+  \item \textbf{Repository.} A result may name its repository with \code{repo}, a path that stays on the user's machine. A reader of an agent's own logs sets it, because each session there can work in another repository. One session can also work in several, so where a result's calls name their files, its repository is the one those files lie in.
+  \item \textbf{Readers.} A reader maps another source to this format: OpenTelemetry spans, a harness's own session logs, or a host application's log. A harness can also write the format directly. A reader counts each logged line once: a harness that copies a session's history into a new file when the session goes on would otherwise give the same work twice. The first line of a file names the format's version. AtKit finds the logs itself: each reader knows where its harness keeps them, and AtKit also looks where applications keep their data and knows a harness's folder by what its files look like, so an application that runs a harness needs to know nothing of AtKit. A harness that writes the format directly may put its files in AtKit's inbox, a folder of its own under \code{\textasciitilde/.atkit/events}. A person can add a folder or switch a source off, and a session found in two folders is read once. A file in a version AtKit does not know is refused, never read wrongly. Where a host application's events name the agent session behind them with \code{agent\_session}, the agent's own log of that session is not read again.
+  \item \textbf{Unfinished lines.} A harness appends to a file while AtKit may be reading it. A last line that has no line feed yet and is not complete JSON is still being written, and is left out. Any other line that is not an event stops the reading, and the message names its file and its line.
+\end{itemize}
+
+\subsection{Measure}
+\label{sec:measure}
+
+Measure answers two questions about every turn and one about every result.
+
+\textbf{Where the time went.}
+Every second of a turn is in one of three states: the model works and nothing else runs, a call runs, or the turn waits for the person.
+When several things run at once, a second counts once, under the first that applies in a fixed order: the person, builds and tests, other commands, tools, the model.
+
+\textbf{What the calls did.}
+For each program and each tool, Measure counts its runs, how many failed, and their seconds.
+A search that finds nothing is counted on its own and not as a failure.
+
+\textbf{Whether a result was kept.}
+For each \code{result} whose \code{ready} is true, Measure reads four signals (Table~\ref{tab:signals}).
+Kept means the work stayed as the agent left it, and not kept means it had to be fixed, redone or thrown away.
+
+\begin{table*}[t]
+  \caption{The signals Measure reads for each ready result. ``Said'' is read only by the judge.}
+  \label{tab:signals}
+  \small
+  \begin{tabularx}{\textwidth}{@{}L{2.6cm}YL{3.2cm}L{3.6cm}@{}}
+    \toprule
+    Signal & Asks & Reads & Values \\
+    \midrule
+    Checked at the end & Did a build or a test pass after the last call that could write? & Events & passed, failed, none ran, not known \\
+    Tests not weakened & Did the change remove or skip a test, or remove more assertions than it added in a test file it touched? & The diff of \code{commit} & not weakened, weakened, not known \\
+    Left alone & Were the lines the result wrote left alone for the rest of the task? Where calls name only their files: did a later call write one of them? Where they name neither: did the person send another message? & Events & left alone, rewritten, changed again, not known \\
+    Merged as it was & Did the commit reach the main branch as it was? & Git history & merged as it was, reworked, reverted, replaced, not merged yet \\
+    Said & What did the person's next words say of the work? Read only by the judge, when it is switched on & The person's words and later commit subjects & small fix, new wish, bug fix, redo, revert, not clear \\
+    \bottomrule
+  \end{tabularx}
+\end{table*}
+
+When a command or a subagent that may have written comes after the last check, nobody knows whether that check saw the work as it was left, and the first signal is not known.
+A report that the work is not ready ends no result: what was done before it is a part of the next ready one.
+A result is reworked when more than half of the lines it wrote are gone from its commit, or from the main branch after a merge that changed it.
+It is rewritten when more than half of them are removed later in the same task, before the work is committed.
+Either way the work was mostly redone.
+A line edited a little, as by a small fix, is not gone.
+It is reverted when a later commit on the main branch reverts its commit: git's own revert names it, or, whatever its message says, a commit within a week takes out more than half of the lines it added and puts back more than half of those it took out, even with lines of its own besides.
+Lines it puts in again anywhere were moved, not taken out, and most of what it takes out must be the work's: a commit that clears away far more, such as a part of the product, is new work.
+Where the work only added lines, taking most of them out with little in their place reverts it, and with other lines in their place the signal is ``replaced'': a revert or new work, which lines alone cannot tell.
+A line is followed by its text without its indentation, and a line too short to tell apart, such as a lone brace, is not followed.
+Only what happened before the work was accepted counts against it.
+Work is accepted when it is committed, and then when it reaches the main branch.
+A change made after that is new work: the lines are followed up to the work's commit, and the main branch is read as it stood when the work arrived there, not as it stands now.
+
+\textbf{A result with no commit.}
+Many results are never committed by the agent: a person commits the work later.
+Such a result is tied to the commit that holds the most of its lines among those made after it, within seven days, that touch the files it wrote.
+Work is often committed in pieces, so the first such commit may hold only a part, and one that holds less than a third of its lines does not hold the work.
+Another commit can touch the same files without holding the work at all, and is passed over.
+The report counts these apart, because a found commit can hold more than the agent's work.
+
+\textbf{Left alone, rewritten, changed again.}
+Work often goes on in steps on the same files, so a later change to a file is not a sign by itself.
+AtKit follows the lines.
+A result whose lines stay is left alone, even when other parts of its files change later, and it is still tied to a commit.
+A result that loses more than half of its lines later in the task, before its commit, was rewritten, and is not kept.
+Where calls name only their files, a later write to one of them counts as changed again: such a result is called neither kept nor not kept, and is not tied to a commit.
+A later message from the person is used only where calls name neither lines nor files.
+
+The label follows one rule, applied in this order:
+\begin{enumerate}
+  \item \textbf{Not kept}: the commit was reverted, the result was reworked or rewritten, the check at the end failed, or, with the judge switched on, the person's words name a bug fix, a redo or a revert.
+  \item \textbf{Kept}: the commit was merged as it was, the check at the end passed, the tests were not weakened, and its files were left alone.
+  \item \textbf{Not clear}: every other result.
+\end{enumerate}
+
+Each signal is shown beside the label, so nobody has to trust the rule.
+A weakened test and a file changed again are flags for a person to read.
+They are not proof of a wrong result: work often goes on in steps on the same files, and a removed test can be right.
+
+AtKit does not judge the code itself.
+It reads what followed the agent's claim, as one judges a repair by whether it had to be redone.
+The rule is short enough to state as code:
+
+\begin{lstlisting}[language=Python]
+def label(r):
+    if r.reverted or r.reworked or r.rewritten or r.check == "failed" or r.said in ("bug fix", "redo", "revert"):
+        return "not kept"
+    if r.merged_as_is and r.check == "passed" and r.tests_not_weakened and r.left_alone:
+        return "kept"
+    return "not clear"
+\end{lstlisting}
+
+Table~\ref{tab:tasks} shows how it reads three tasks.
+
+\begin{table}[t]
+  \caption{How the rule labels three tasks.}
+  \label{tab:tasks}
+  \small
+  \begin{tabularx}{\columnwidth}{@{}lYl@{}}
+    \toprule
+    Task & What happened & Label \\
+    \midrule
+    A & The agent edits, runs the tests, they pass, and it reports ready. The person merges the commit as it is, and its files are not changed again & Kept \\
+    B & The agent reports ready. The person finds a fault and rewrites ten of its lines before merging & Not kept \\
+    C & The tests pass and its files are left alone, but the commit is not merged yet & Not clear \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\textbf{The judge.}
+Some results look kept in the lines while the person said they were wrong.
+An optional judge reads the person's words to find them: what they asked, their messages after the result up to the agent's next one, and the subjects of later commits on the result's files.
+It answers small fix, new wish, bug fix, redo, revert or not clear, and quotes the words it rests on.
+Five rules keep a model's bias from mattering.
+It reads words, never code.
+It sees no agent or model names, and none of the agent's own words.
+Its quote must appear in the person's message, or the answer counts as not clear.
+It can make a result not kept but never kept, and it runs only where the lines leave the label open.
+Its agreement with a person is measured on a sample it was not tuned on, split by agent and with names swapped, and one maker's agent is judged through another maker's lane where both are installed.
+A lane is how AtKit reaches a model: a function that takes a question and returns text.
+The built-in lanes use two agents' own command lines, with no tools and no saved session.
+The judge is off until the user switches it on, and only then do those words leave the machine.
+
+Two numbers come from the labels.
+The kept share is the results that were kept over those that were kept or not kept, with the not-clear count beside it.
+The cost per kept result divides the minutes, tokens and dollars of all tasks by the results that were kept, so a setup that often misses pays for its misses.
+
+\textbf{Whether work is moving.}
+Kept or not kept is asked of work that is finished.
+A second question is asked of work on its way: is it moving, or is it stuck?
+Work passes through stages, such as working, review, approved and merged, and a harness writes a \code{stage} event each time the work enters one.
+Measure reads the last of them for each task.
+The work is done when that event says the stage is its end.
+It is moving when the stage was entered within the last two days, and stuck when nothing has moved it since.
+Two days is a setting.
+Measure reports the work that is stuck, with its stage and how long it has been there, and the stuck share of the work that is not done, with its range.
+A stage's name is the harness's own, and AtKit reads only which stage is the end.
+Where a harness names no stage, Measure works three out from the repository, for each result whose lines were left alone: not committed, committed, and merged, which is the end.
+A result that was rewritten, reworked or reverted is no longer on its way, and is left out.
+
+\textbf{Leads.}
+Measure ends in a list of leads, ranked by the agent minutes a week each one costs: a program that fails often for a reason the agent could avoid, asks that ran out and ended a turn, long single runs, and results that were not kept, grouped by signal.
+A lead states what was seen, the number to watch, and the most a change could save.
+It names what happened and not a measured cause.
+The change check of Section~\ref{sec:improve} decides whether acting on a lead helped.
+
+\subsection{Improve}
+\label{sec:improve}
+
+Improve answers two questions: did a change help, and which setup is better on the user's own cases.
+
+\textbf{The change check.}
+A change is a new model, a new effort, a new \code{setup} name, a new version of the harness, or a change the user notes by hand.
+AtKit finds the first four in the events.
+For each change it compares the days before with the days since, on the numbers of Measure: the kept share, the cost per kept result, the share of turns completed, the messages a task needed, and the share of calls that failed.
+The comparison is like with like (Section~\ref{sec:honest}).
+Its verdict is one of three: helped, worse, or not clear.
+
+\textbf{Cases from real work.}
+A result that was not kept becomes a case, together with the person's fix: the repository frozen at the task's base commit, the ask, and the fix as the answer key.
+A reviewed pull request gives a second kind of case: the repository at the commit its reviewers first commented on, with their comments and the author's later changes as the key.
+A merged pull request that names the issue it fixed gives a third: the repository at the commit before it, the issue as the ask, and the pull request's own tests as the key.
+A case's input is exported as plain files with their hashes, so every run sees the same input.
+
+\textbf{Experiments.}
+An experiment runs each case under each setup several times.
+A setup is an agent with a model and an effort.
+Each run records what made it: the agent's version, the model it named, the rules files in the repository at the start with a fingerprint, and the version of AtKit that ran and scored it.
+Runs scored by different versions of AtKit are not compared as they stand: each is scored again from the change it saved, with no agent.
+A scorer marks each run against the answer key, and AtKit defines two, after the test-based~\cite{zhang2026ccrab} and the judge-based~\cite{zhou2026reviewbench,kumar2026sweprbench} benchmarks of Section~\ref{sec:review-benchmarks}.
+The test scorer runs the tests that the person's fix or the pull request added or changed, with the existing tests of the modules it changed, which must still pass.
+The judge scorer asks a model whether the run raised each of the reviewer's points, and whether the author's later changes back each of its other comments, as~\cite{zhou2026reviewbench} infers issues from follow-up commits.
+The judge is checked before it is trusted: a person labels a sample of its calls without seeing its answers, and the experiment reports how often the two agree.
+
+\textbf{Unseen cases.}
+A case whose answer anyone has read while tuning is a tuning case.
+An experiment marked unseen shows only each setup's totals and ranges, never a single run or comment.
+After three changes chosen on the same unseen cases, those cases are replaced.
+
+\textbf{The table.}
+An experiment ends in one table with a row for each setup: the cases it got right, how often its runs of one case ended alike, and the minutes, tokens and dollars for each case it got right, every number with its range.
+Setups ran the same cases, so the gap between two setups is drawn with each case's two results together, and one setup is called better only where the whole range favours it.
+
+\subsection{Guard}
+\label{sec:guard}
+
+Guard answers two questions: what would a permission policy let through, and what made a change.
+
+\textbf{Policy replay.}
+A policy is a set of allow rules.
+A rule names the words a command starts with, and it covers a command line only when every command in that line matches a rule.
+A line that can run more than its words say, through command substitution or a variable set in front of it, is never covered.
+Guard replays a policy against the asks and the commands in the events and reports five counts: the asks the policy would answer by itself, the minutes of waiting it would save, the asks the person denied that it would allow, the risks among the asks it answers, and the share of all commands it covers.
+A risk is a label that calls for a closer look, such as a write outside the workspace, network access, a delete, or a command that runs another command.
+It is never a judgement that a line is safe.
+
+\textbf{The change record.}
+For each result Guard keeps one record: the model that answered, the effort, the \code{setup} name, the harness's version, the asks by kind and outcome, the base commit and the result's commit.
+Records are appended to one file and never rewritten.
+For any change in its repository, a team can then say which agent setup made it and what a person allowed on the way.
+
+\subsection{Honest Numbers}
+\label{sec:honest}
+
+Every number AtKit reports comes with the range it could lie in, and every comparison ends in one of three verdicts.
+
+\textbf{Ranges.}
+A 95\% range says where a number could lie had other tasks come.
+AtKit draws the tasks again with replacement~\cite{efron1979bootstrap}, 2,000 times with a fixed seed, so the same data always gives the same range.
+It draws whole tasks and not single turns, because the turns of one task share its code, its prompt and its mistakes.
+A number with fewer than three tasks behind it has no range.
+
+\textbf{Like with like.}
+The tasks before and after a change are different tasks, often run with different models.
+AtKit therefore builds each side from the groups that appear on both: every model and effort with three tasks or more on each side, weighted by its turns.
+A week that ran more turns on a slower model is then not read as the agent getting slower.
+
+\textbf{Verdicts.}
+A change helped or made things worse when its whole range lies on one side of zero, for a number where one direction is plainly better.
+Otherwise it is not clear.
+Two settings that ran the same cases are compared case by case, and a sign test~\cite{conover1999nonparametric} says how often chance alone gives a split as uneven.
+
+\textbf{An example.}
+A rise of 14 points whose range runs from $+2$ to $+26$ helped.
+The same rise with a range from $-5$ to $+30$ is not clear.
+
+\begin{lstlisting}[language=Python]
+def verdict(before, after):
+    diffs = [share(resample(after)) - share(resample(before)) for _ in range(2000)]
+    low, high = percentile(diffs, 2.5), percentile(diffs, 97.5)
+    return "helped" if low > 0 else "worse" if high < 0 else "not clear"
+\end{lstlisting}
+
+\textbf{Many numbers.}
+A report that checks ten numbers flags about one as worse by chance in one report out of five.
+AtKit says so, and treats a single flag as a lead and the same flag in the next report as a finding.
+
+\subsection{The Interface}
+\label{sec:interface}
+
+A third party uses AtKit through four surfaces (Table~\ref{tab:surfaces}), and each carries a version.
+
+\begin{table}[t]
+  \caption{The four surfaces of AtKit's interface.}
+  \label{tab:surfaces}
+  \small
+  \begin{tabularx}{\columnwidth}{@{}L{1.6cm}L{2.2cm}Y@{}}
+    \toprule
+    Surface & Who uses it & What it is \\
+    \midrule
+    Events in & A harness in any language & The event format of Section~\ref{sec:format} \\
+    Results out & A host application that draws its own pages & JSON files of names, counts and times, one for each table \\
+    Command line & A person, a script or CI & \code{atkit report}, \code{atkit check}, \code{atkit bench}, \code{atkit guard} and \code{atkit ui} \\
+    Python functions & A Python harness or a notebook & The same steps as calls that return plain data \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\code{report} runs Measure, \code{check} runs the change check, \code{bench} cuts cases and runs experiments, \code{guard} replays a policy and writes the change record, and \code{ui} opens the local page.
+
+\textbf{Events in.}
+A Python harness can use AtKit's writer.
+It checks each event before it writes it, so a wrong one is refused where it was made, and it keeps one file for each task.
+After a crash it takes off a line that was cut short before it adds the next.
+A harness in another language writes the same lines itself, and \code{atkit report} names the file and the line of anything that is not an event.
+One process writes a task's file at a time.
+
+\textbf{Results out.}
+With an output folder named, \code{atkit report} writes four JSON files.
+\code{summary.json} holds the counts, and the shares with their ranges.
+\code{results.json} has one row for each result, \code{work.json} one for each piece of work and its stage, and \code{calls.json} one for each program and tool.
+Each file names its format, its version, its table and the time of the run.
+That time is the same in all four, so a reader can tell that they belong together.
+Every run writes all four, and replaces each in one step, so a reader never finds half a file.
+A number that is not known is null and never zero.
+The files hold names, counts and times, and no path.
+
+The interface also lets a host check AtKit itself.
+\code{sample} gives results for a person to label without seeing AtKit's label, and \code{agreement} takes the person's labels back and says how often the two match.
+AtKit asks no question and keeps no answer: the host shows the results in a screen of its own, as AtKit's own page does, and no one who uses AtKit has to label anything.
+
+\begin{lstlisting}
+pip install agent-test-kit
+atkit report
+atkit check --since 2026-11-01
+atkit ui
+\end{lstlisting}
+
+\begin{lstlisting}[language=Python]
+import atkit
+
+turns = atkit.read("events/")
+for result in atkit.results(turns, repo="."):
+    print(result.task, result.label, result.signals)
+\end{lstlisting}
+
+A host application integrates in three steps:
+\begin{enumerate}
+  \item Write events as its agents work, or supply a reader for the log it already keeps.
+  \item Run a command, or call a function, on demand or on a schedule. The results land in one folder.
+  \item Show the results: open AtKit's own page, or read the result files and draw its own.
+\end{enumerate}
+
+Four rules keep integration easy:
+\begin{itemize}
+  \item \textbf{No setup for the first report.} With no events folder named, AtKit looks for the logs of the harnesses it has readers for.
+  \item \textbf{A gate for CI.} \code{atkit check} ends with a failing exit code when a number is clearly worse, so a change to a prompt or a tool can be gated.
+  \item \textbf{Versions.} A change that breaks a reader of any surface gets a new version of that surface.
+  \item \textbf{Examples that run.} Every example ships with the project and runs as one of its tests. There are three: a first report from a harness's own logs, a small harness that writes events, and a host application's integration.
+\end{itemize}
+
+\subsection{The UI}
+\label{sec:ui}
+
+The local page lets a user run every step and see every result without a terminal.
+It has five pages, and each answers one question (Table~\ref{tab:pages}).
+
+\begin{table*}[t]
+  \caption{The five pages of AtKit's local page, and the question each answers.}
+  \label{tab:pages}
+  \small
+  \begin{tabularx}{\textwidth}{@{}L{2.2cm}L{5.2cm}Y@{}}
+    \toprule
+    Page & Question it answers & What the user can do \\
+    \midrule
+    Home & What needs a look now? & Analyze now, and open the worst item \\
+    Results & Was the agent's work kept? & Filter by days, model and repository, open a result with its four signals, and label a sample by hand to check AtKit's own labels \\
+    Changes & Did a change help? & Note a change, and see helped, worse or not clear with its range \\
+    Experiments & Which setting is better on our own cases? & Pick cases and settings, then run, stop and compare \\
+    Guard & What would this policy let through? & Test rules against real asks, and export the change record \\
+    \bottomrule
+  \end{tabularx}
+\end{table*}
+
+Five rules hold on every page:
+\begin{itemize}
+  \item The first page works with no setup.
+  \item Every number says what it counts and the range it could lie in.
+  \item A number that is not known is shown as not known, never as zero.
+  \item Every command has a button that runs the same code.
+  \item Each page ends in one decision.
+\end{itemize}
+
+The page is served to the user's own machine only.
+It is an optional part of the install, so a harness or a CI job that needs only the commands does not carry it.
+
+\subsection{The Report}
+\label{sec:report}
+
+AtKit turns its input into a report in four steps.
+It reads the events, reads the repository's history, labels each ready result by the rule of Section~\ref{sec:measure}, and then counts and compares.
+
+A report has six parts (Table~\ref{tab:report}), and it ends in a decision.
+
+\begin{table}[t]
+  \caption{The six parts of a report.}
+  \label{tab:report}
+  \small
+  \begin{tabularx}{\columnwidth}{@{}lY@{}}
+    \toprule
+    Part & What it holds \\
+    \midrule
+    Labels & The results that were kept, not kept, and not clear, with the kept share and its range \\
+    Setups & For each model and effort, its kept share and the minutes and dollars for each kept result \\
+    Changes & Each change with its number before and since, its range and its verdict \\
+    Leads & What costs the most agent time, the costliest first \\
+    Coverage & What was read and what was missing, so that a gap is never read as a zero \\
+    Decision & What the numbers support, and no more. Where two ranges overlap, the report asks for an experiment and names no winner \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+Three of these carry most of the value.
+The count of results that were not kept is the first number that comes from what happened and not from the agent.
+The cost for each kept result puts the choice of model in money, on the user's own work.
+The verdict says whether a change worked, and how sure that is.
+
+\subsection{Two Ways to Use It}
+\label{sec:use}
+
+AtKit is taken up in two stages: it is wired in once, and its answers are then read and acted on.
+Two users show the range.
+
+\textbf{A host application.}
+A desktop application that runs coding agents for its user wires AtKit in with three steps.
+\begin{enumerate}
+  \item Its backend already keeps a log for every agent task. One small class, in the application's own language, also writes AtKit's events: a turn started, a command ended, an ask was answered, the agent reported ready with its commit.
+  \item Its build packs a pinned Python and AtKit, so its users install nothing.
+  \item One button runs \code{atkit report} on the events folder and \code{atkit ui} on a free local port, and shows the page in a tab.
+\end{enumerate}
+
+The application's user then works from four places:
+\begin{itemize}
+  \item \textbf{Results.} Each task the agent called ready carries its label and its four signals.
+  \item \textbf{Leads.} A lead opens as a task brief inside the application, so acting on it is one click.
+  \item \textbf{Changes.} When the application ships a new prompt, AtKit finds the new setup name by itself and gives its verdict once enough tasks have run.
+  \item \textbf{CI.} A pull request that touches a prompt runs \code{atkit check}, and the build fails when a number is clearly worse.
+\end{itemize}
+
+\textbf{A team with its own analysis platform.}
+A firm, for example a quantitative trading firm, runs an internal agent service that its researchers use to write analysis code on the firm's own data platform.
+An engineer on that service's team wires AtKit in with three steps.
+\begin{enumerate}
+  \item The service writes events to a folder on the firm's own machines, in whatever language the service is written in.
+  \item AtKit is installed from the firm's internal package mirror. Guard calls no model, Measure calls one only if the judge is switched on, and nothing else leaves.
+  \item A nightly job runs \code{atkit report} and \code{atkit check}. The results are plain JSON files.
+\end{enumerate}
+
+The team does not need AtKit's page.
+It reads the result files in the notebooks and dashboards it already uses.
+
+Four decisions follow from it:
+\begin{itemize}
+  \item \textbf{Which model for which team.} Cases are cut from the firm's own failed results, each model runs them, and the table gives the cost for each case a model got right.
+  \item \textbf{A new model arrives.} The same cases are run again, so the model is judged on the firm's code and not on a public benchmark.
+  \item \textbf{Permissions.} Allow rules are replayed on last month's real asks before they are rolled out.
+  \item \textbf{Audit.} For any change in a repository, the change record says which model and setup made it and what a person allowed.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\section{Expected Findings and the Test Plan}
+\label{sec:findings}
+
+Seven findings are expected (Table~\ref{tab:plan}).
+Each is a claim until its test supports it, and a claim the test does not support is changed or removed.
+
+The test runs on a host application whose agents write a log for every task, and on that application's own history of agent work.
+The application integrates AtKit through the interface of Section~\ref{sec:interface}.
+
+\begin{table*}[t]
+  \caption{The expected findings, each with its test, what it counts and the bar it must reach.}
+  \label{tab:plan}
+  \small
+  \begin{tabularx}{\textwidth}{@{}rL{3.6cm}YL{3.4cm}L{2.8cm}@{}}
+    \toprule
+    \# & Expected finding & Test & Count & Bar \\
+    \midrule
+    1 & The kept label matches a person's judgement & A person labels 30 ready results from the application's history without seeing AtKit's label & The share that agree, among results both decide & 80\% or more \\
+    2 & Ready is not enough & Label every ready result in the history & The shares that were kept, not kept, and not clear & At least one ready result in ten was not kept \\
+    3 & The leads point at real problems & A person checks each lead AtKit reports on the application & Confirmed leads against false alarms & Two of three confirmed, or more \\
+    4 & Acting on the leads helps & Act on the five leads ranked first, then run the change check on each & Helped, worse, not clear & More helped than worse, and at least one helped \\
+    5 & The first report is quick & Install on a clean machine and ask for a report on a harness's own logs & Minutes, setup files, model calls & Five minutes or less, no file, no call \\
+    6 & The interface is enough & The application's integration & Places where it reaches past the four surfaces & None \\
+    7 & The format is general & Run Measure on two sources: the application's events and a second harness's own logs & Analyses that run on both with no change to the format & All of Measure \\
+    \bottomrule
+  \end{tabularx}
+\end{table*}
+
+Four rules govern the test:
+\begin{itemize}
+  \item \textbf{Bars first.} Each bar is fixed before its results are read.
+  \item \textbf{Blind labels.} The 30 results of finding 1 are drawn at random with a fixed seed, half from the results AtKit calls kept and half from those it calls not kept, in a mixed order. The person labels them without seeing AtKit's label or its signals, and sees only when a result was made, the files it changed and what was said around it. The labels are kept, so a rule can change and be scored again without labelling again.
+  \item \textbf{Small samples said plainly.} With 30 labels, an agreement of 80\% could lie anywhere from about 63\% to 90\%. Finding 1 gives a first number, not a final one.
+  \item \textbf{Tuned here, checked elsewhere.} AtKit's rules were shaped on the first application's data. Findings 1 to 4 therefore show that it works where it was tuned. Findings 5 and 7 use a second source that it was not built on.
+\end{itemize}
+
+The full results of such a test are the data of the team that ran it, and they stay with that team.
+This paper sets out the method, so that any team can run the same test on its own work.
+Section~\ref{sec:first-check} reports, as counts alone, a first check of finding 1, and Section~\ref{sec:first-experiment} a first experiment of Section~\ref{sec:improve} on public code.
+
+\subsection{A First Check}
+\label{sec:first-check}
+
+One developer labelled 60 ready results from 14 days of their own sessions with a coding agent, in two samples of 30 drawn as the rules above describe.
+AtKit's rules were tuned on the first sample.
+The second was drawn after that, from results the first did not hold.
+
+\begin{table}[t]
+  \caption{Agreement of AtKit's label with one developer's, among the results both decided, with 95\% ranges drawn by task.}
+  \label{tab:first-check}
+  \small
+  \begin{tabularx}{\columnwidth}{@{}L{1.9cm}YY@{}}
+    \toprule
+    Sample & Lines alone & With the judge \\
+    \midrule
+    First 30, tuned on & 12 of 16 agree, 75\% (55 to 100) & 13 of 17 agree, 76\% (57 to 100) \\
+    Second 30, not tuned on & 11 of 24 agree, 46\% (25 to 65) & 13 of 24 agree, 54\% (35 to 75) \\
+    All 60 & 23 of 40 agree, 58\% (43 to 72) & 26 of 41 agree, 63\% (49 to 78) \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+Each count in Table~\ref{tab:first-check} is of the results that both AtKit and the person decided, with a 95\% range drawn by task.
+Neither column reaches the bar of 80\%, so finding 1 is not supported yet.
+
+Most of the gap lies in one place.
+The lines called 17 results not kept, and the person called 10 of them kept.
+The person labelled from the words alone and could not see how much of the code had been redone.
+Counting each result the lines call not kept as the lines say, the share with the judge is 36 of 41, 88\%.
+
+The judge read the person's words for the 42 results the lines left open.
+It found 4 of the 7 results the person called not kept and the lines did not, and it made 2 results not kept that the person called kept.
+
+\subsection{A First Experiment}
+\label{sec:first-experiment}
+
+Claude Code and Codex, each at its own default model and effort, replayed the merged pull requests of Trino~\cite{trino}, a large open-source SQL query engine written in Java.
+Of 14 pull requests checked, 10 became tasks; the tests of the other 4 call code their fix adds, so they do not build before it.
+Each run started at the commit before its pull request, read only the issue, had no network, and stopped after 45 minutes.
+Each agent ran every task twice.
+A run solved its task when every test of the pull request passed and no existing test of the modules the pull request changed broke.
+One version of AtKit scored all 40 runs.
+
+\begin{table}[t]
+  \caption{Two setups on ten merged pull requests of Trino, two runs each, with 95\% ranges drawn by task.}
+  \label{tab:first-experiment}
+  \small
+  \begin{tabularx}{\columnwidth}{@{}lYl@{}}
+    \toprule
+    Setup & Solved & Same result \\
+    \midrule
+    Claude Code & 12 of 20 runs, 60\% (30 to 85) & 8 of 10 tasks \\
+    Codex & 12 of 20 runs, 60\% (30 to 90) & 10 of 10 tasks \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+Same result in Table~\ref{tab:first-experiment} counts the tasks where both runs of a setup ended alike.
+The gap between the two setups is 0 points, with a range of $-30$ to $+30$, so it is not clear which solved more.
+
+Both setups solved 4 tasks in every run and failed 2 in every run.
+Codex solved one task in both runs that Claude Code solved in neither, and Claude Code did the same on another.
+Claude Code's two runs ended differently on 2 tasks, so one run of each setup could have named either as better.
+The middle run took Claude Code 3.1 minutes and Codex 1.6.
+Ten tasks leave ranges this wide: telling these two setups apart needs more tasks.
+
+% ---------------------------------------------------------------------------
+\section{Limitations}
+\label{sec:limitations}
+
+The test covers one project, and several parts of the design rest on signals that can mislead.
+\begin{itemize}
+  \item \textbf{One project, one main user.} A test on one application shows that AtKit works there, not that it works everywhere.
+  \item \textbf{Tuned where it is tested.} Most findings are measured on the data that shaped AtKit's rules.
+  \item \textbf{Signals are not proof.} A revert can have another cause, an edit before a merge can be taste, and the patterns that spot a weakened test depend on the language.
+  \item \textbf{A repository is needed.} The check needs commits and a main branch. Work that is never committed has no signal from the repository.
+  \item \textbf{Implied results are weaker.} A turn can end with a question and not a claim. Where no call names its files, AtKit can only ask whether a later message came, and in a long conversation one nearly always does.
+  \item \textbf{What happened is not a cause.} A change check compares different tasks before and after. Only an experiment on the same cases is a fair comparison.
+  \item \textbf{Small counts.} Few tasks give wide ranges, and AtKit then says not clear.
+  \item \textbf{The judge is a model.} Its agreement with a person is measured on a sample only.
+  \item \textbf{No second organisation.} That the design suits a team with private code in a rare language is a design goal. It is not tested here.
+\end{itemize}
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+
+\end{document}
