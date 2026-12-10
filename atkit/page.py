@@ -1,7 +1,7 @@
-"""AtKit's local page, served to this machine only. Its first screen checks AtKit's labels against a person's own: it
-shows a sample of results without AtKit's label, keeps the person's answers in a file, and ends in how often the two
-agree. The page is one host of the two functions in `labels`, as any other application can be. Its second screen
-checks a review experiment's judge the same way, as a host of the judge functions in `experiments`."""
+"""AtKit's local page, served to this machine only. Its first screen holds the experiments: a person makes one, checks
+its tasks, runs it, stops it and reads its results there, as a host of the functions in `experiments`, as any other
+application can be. Its two other screens are checks by hand: of AtKit's labels against a person's own, as a host of the
+functions in `labels`, and of a review experiment's judge the same way."""
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
@@ -9,14 +9,18 @@ import json
 from pathlib import Path
 import secrets
 import threading
+import time
+from urllib.parse import parse_qs
 import webbrowser
 
-from atkit import experiments, labels
+from atkit import experiments, kept, labels
 from atkit.out import replace
 
 BAR = 80  # the agreement, in percent, at which AtKit's labels count as matching a person's
 NAMED = 6  # the files named for a result
 MOST = 10_000  # the bytes the page may send in one answer
+BUSY_EVERY = 10  # the seconds a page waits before it asks again whether the machine is busy
+ASSETS = {"atkit.css": "text/css; charset=utf-8", "atkit.js": "text/javascript; charset=utf-8", "geist.woff2": "font/woff2", "geist-mono.woff2": "font/woff2"}
 SIGNALS = ("check", "tests", "again", "merged", "said")
 
 
@@ -136,6 +140,117 @@ class Judged:
                 "items": [{"id": one["id"], "asks": one["asks"], "theirs": given[one["id"]], "judge": judged.get(one["id"])} for one in self.drawn]}
 
 
+class App:
+    """AtKit's page on this machine: its experiments, and the two checks by hand, of AtKit's labels and of each review
+    experiment's judge. AtKit's labels are read from the agents' logs only when their check is first asked for, since
+    that can take minutes; `labelled` reads them and gives the check."""
+
+    def __init__(self, labelled=None, check=None):
+        self.labelled, self.check, self.wrong, self.reading = labelled, check, None, False
+        self.judged, self.lock, self.machine = {}, threading.Lock(), (0.0, False)
+
+    def labels(self):
+        """The check of AtKit's labels, or None while it is read, which the first ask starts. ValueError for what
+        stopped the reading, or where there is nothing to read."""
+        with self.lock:
+            if self.check is None and self.wrong is None and not self.reading:
+                if not self.labelled:
+                    raise ValueError("this page was opened with no results to label")
+                self.reading = True
+                threading.Thread(target=self.read, daemon=True).start()
+        if self.wrong:
+            raise ValueError(self.wrong)
+        return self.check
+
+    def read(self):
+        try:
+            self.check = self.labelled()
+        except (ValueError, OSError) as wrong:
+            self.wrong = str(wrong)
+        finally:
+            self.reading = False
+
+    def judge(self, name):
+        """The check of a review experiment's judge, drawn once while the page is open."""
+        with self.lock:
+            if name not in self.judged:
+                self.judged[name] = Judged(name)
+            return self.judged[name]
+
+    def busy(self):
+        """Whether the machine is too busy for an experiment's next run, asked at most every BUSY_EVERY seconds: a page
+        that asks often must not load the machine it watches."""
+        at, busy = self.machine
+        if time.monotonic() - at > BUSY_EVERY:
+            self.machine = time.monotonic(), experiments.busy() > experiments.BUSY
+        return self.machine[1]
+
+
+def made(sent):
+    """Start making an experiment from what a page sent, as `atkit experiment new` would be told it. What needs no
+    GitHub is checked first, so that a wrong name or folder is said at once."""
+    name = sent["name"]
+    if (experiments.folder(name) / "experiment.json").exists():
+        raise ValueError(f"an experiment named {name} is there already")
+    if not kept.toplevel(str(Path(sent["repo"]).expanduser().resolve())):
+        raise ValueError(f"{sent['repo']} is not a git repository")
+    numbers = {key: int(sent[key]) for key in ("limit", "runs", "tasks")}
+    if min(numbers.values()) < 1 or not sent.get("setups"):
+        raise ValueError("an experiment needs a setup, and one or more minutes, runs and tasks")
+    # Each value is joined to its option, so that one that starts with a dash is not read as another option.
+    arguments = [f"--repo={sent['repo']}", f"--since={sent['since']}", *(f"--{key}={value}" for key, value in numbers.items())]
+    arguments += [f"--github={sent['github']}"] * bool(sent.get("github")) + ["--kind=review"] * (sent.get("kind") == "review")
+    arguments += [f"--agent={experiments.slug(one['agent'])}{'=' + one['model'] if one.get('model') else ''}{'@' + one['effort'] if one.get('effort') else ''}"
+                  for one in sent["setups"]]
+    experiments.start(name, "new", *arguments)
+    return {"started": name}
+
+
+def answer(app, parts, query):
+    """What the page asks for by name, as JSON; None for a name it does not know. ValueError for a wrong ask."""
+    one = query.get("name", [None])[0]
+    if parts == ["api", "experiments"]:
+        return {"experiments": experiments.listed(), "busy": app.busy(), "running": experiments.holder()}
+    if parts == ["api", "experiment"]:
+        return {**experiments.progress(one), "runner": experiments.runner(one), "busy": app.busy()}
+    if parts == ["api", "runner"]:  # the work making an experiment, before it has a folder to read
+        return {"runner": experiments.runner(one)}
+    if parts == ["api", "results"]:
+        return experiments.results(one)
+    if parts == ["api", "detail"]:
+        return experiments.detail(one, query.get("task", [""])[0], None if query.get("all") else 40)
+    if parts == ["api", "ready"]:
+        return experiments.ready(query.get("repo", [""])[0], [{"agent": agent} for agent in query.get("agent", [])])
+    if parts == ["labels", "items"]:
+        check = app.labels()
+        return check.items() if check else {"reading": True}
+    if len(parts) == 3 and parts[0] == "judge" and parts[2] == "items":
+        return app.judge(parts[1]).items()
+    return None
+
+
+def told(app, parts, sent):
+    """What the page sends, kept or done, with the answer; None for a name it does not know."""
+    if parts == ["api", "new"]:
+        return made(sent)
+    if parts == ["api", "start"]:
+        if sent["action"] not in ("check", "run", "rescore"):
+            raise ValueError("the work is check, run or rescore")
+        experiments.start(sent["name"], sent["action"])
+        return {"started": sent["name"]}
+    if parts == ["api", "stop"]:
+        experiments.stop(sent["name"])
+        return {"stopped": sent["name"]}
+    if parts == ["labels", "answer"]:
+        check = app.labels()
+        if not check:
+            raise ValueError("the results are still being read")
+        return {"left": check.answer(sent["key"], sent["label"])}
+    if len(parts) == 3 and parts[0] == "judge" and parts[2] == "answer":
+        return {"left": app.judge(parts[1]).answer(sent["key"], sent["label"])}
+    return None
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "AtKit"
 
@@ -152,32 +267,48 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def asked(self):
-        """The name asked for under the page's secret address, after refusing anything else. Another site open in the
-        browser can reach this port: it does not know the secret, and a name it points here is not this machine's."""
+        """The parts of the path asked for under the page's secret address, and its query, after refusing anything else.
+        Another site open in the browser can reach this port: it does not know the secret, and a name it points here is
+        not this machine's."""
         if self.headers.get("Host") not in self.server.hosts:
-            return self.reply(403, {"error": "this page is served to this machine only"})
-        parts = self.path.partition("?")[0].split("/")
-        if len(parts) != 3 or not secrets.compare_digest(parts[1].encode(), self.server.token.encode()):
-            return self.reply(404, {"error": "not found"})
-        return parts[2]
+            return self.reply(403, {"error": "this page is served to this machine only"}), None
+        path, _, query = self.path.partition("?")
+        parts = path.split("/")
+        if len(parts) < 3 or parts[0] or not secrets.compare_digest(parts[1].encode(), self.server.token.encode()):
+            return self.reply(404, {"error": "not found"}), None
+        return parts[2:], parse_qs(query)
+
+    def page(self, name):
+        nonce = secrets.token_urlsafe(16)
+        policy = (f"default-src 'none'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'nonce-{nonce}'; font-src 'self'; img-src 'self' data:; "
+                  "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+        html = resources.files("atkit").joinpath(name).read_text(encoding="utf-8")
+        self.reply(200, html.replace("{{nonce}}", nonce).encode(), "text/html; charset=utf-8", **{"Content-Security-Policy": policy})
 
     def do_GET(self):
-        name, check = self.asked(), self.server.check
-        if name == "":
-            nonce = secrets.token_urlsafe(16)
-            policy = f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-            self.reply(200, self.server.html.replace("{{nonce}}", nonce).encode(), "text/html; charset=utf-8", **{"Content-Security-Policy": policy})
-        elif name == "items":
-            self.reply(200, check.items())
-        elif name == "result":
-            result = check.result()
-            self.reply(200 if result else 409, result or {"error": "there are results left to label"})
-        elif name is not None:
-            self.reply(404, {"error": "not found"})
+        parts, query = self.asked()
+        if parts is None:
+            return
+        if parts == [""]:
+            return self.page("experiments.html")
+        if parts == ["labels", ""]:
+            return self.page("label.html")
+        if len(parts) == 3 and parts[0] == "judge" and parts[2] == "":
+            return self.page("judge.html") if experiments.NAME.fullmatch(parts[1]) else self.reply(404, {"error": "not found"})
+        if len(parts) == 1 and parts[0] in ASSETS and resources.files("atkit").joinpath(parts[0]).is_file():
+            return self.reply(200, resources.files("atkit").joinpath(parts[0]).read_bytes(), ASSETS[parts[0]])
+        if parts == ["labels", "result"] or (len(parts) == 3 and parts[0] == "judge" and parts[2] == "result"):
+            try:
+                check = self.server.app.labels() if parts[0] == "labels" else self.server.app.judge(parts[1])
+                result = check.result() if check else None
+            except ValueError as wrong:
+                return self.reply(400, {"error": str(wrong)})
+            return self.reply(200 if result else 409, result or {"error": "there are results left to label"})
+        self.answered(answer, parts, query)
 
     def do_POST(self):
-        name = self.asked()
-        if name is None:
+        parts, _ = self.asked()
+        if parts is None:
             return
         # A page of another site cannot send this kind of body here without the browser asking this server first.
         if self.headers.get("Content-Type") != "application/json":
@@ -187,34 +318,37 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(413, {"error": "too long"})
         try:
             sent = json.loads(self.rfile.read(size) or b"{}")
-            if name == "answer":
-                return self.reply(200, {"left": self.server.check.answer(sent["key"], sent["label"])})
-        except (ValueError, KeyError, TypeError):
-            return self.reply(400, {"error": "not an answer"})
-        if name == "stop":
-            self.reply(200, {})
-            # From another thread: this one is serving the request that asks for the stop.
-            return threading.Thread(target=self.server.shutdown, daemon=True).start()
-        self.reply(404, {"error": "not found"})
+        except ValueError:
+            return self.reply(400, {"error": "not JSON"})
+        if not isinstance(sent, dict):
+            return self.reply(400, {"error": "not JSON"})
+        self.answered(told, parts, sent)
+
+    def answered(self, how, parts, given):
+        """Reply with what `how` makes of the ask: 404 for a name it does not know, 400 with the reason for a wrong ask."""
+        try:
+            made_now = how(self.server.app, parts, given)
+        except (ValueError, KeyError, TypeError, OSError) as wrong:
+            return self.reply(400, {"error": str(wrong) if isinstance(wrong, (ValueError, OSError)) else "not an answer"})
+        self.reply(200, made_now) if made_now is not None else self.reply(404, {"error": "not found"})
 
 
-def server(check, port=0, page="label.html"):
-    """A server of a page on this machine alone, at an address that holds a secret; its `url` is where it is."""
+def server(app, port=0):
+    """A server of AtKit's page on this machine alone, at an address that holds a secret; its `url` is where it is."""
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     httpd.daemon_threads = True
-    httpd.check, httpd.token = check, secrets.token_urlsafe(16)
-    httpd.html = resources.files("atkit").joinpath(page).read_text(encoding="utf-8")
+    httpd.app, httpd.token = app, secrets.token_urlsafe(16)
     httpd.hosts = {f"{name}:{httpd.server_port}" for name in ("127.0.0.1", "localhost")}
     httpd.url = f"http://127.0.0.1:{httpd.server_port}/{httpd.token}/"
     return httpd
 
 
-def serve(check, port=0, browser=True, page="label.html"):
-    """Serve a page and open it, until the page says it is done or Ctrl-C is pressed."""
-    httpd = server(check, port, page)
-    print(f"AtKit's page is open at {httpd.url}\nIt is served to this machine only, and stops when you press Done on it or Ctrl-C here.", flush=True)
+def serve(app, port=0, browser=True, at=""):
+    """Serve AtKit's page and open it, at a place in it, until Ctrl-C is pressed."""
+    httpd = server(app, port)
+    print(f"AtKit's page is open at {httpd.url}{at}\nIt is served to this machine only, and stops when you press Ctrl-C here.", flush=True)
     if browser:
-        webbrowser.open(httpd.url)
+        webbrowser.open(httpd.url + at)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

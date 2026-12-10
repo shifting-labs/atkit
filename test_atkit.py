@@ -1467,13 +1467,18 @@ class TestClaudeCode(unittest.TestCase):
         self.assertIn("Reading the last day of the agents' own logs.", said.getvalue())
         # Where it finds no logs at all, it says what to do for another agent.
         claude_code.HOME = claude_code.HOME / "none"
-        for command in ("report", "ui"):
-            said = io.StringIO()
-            with contextlib.redirect_stderr(said), self.assertRaises(SystemExit):
-                cli.main([command])
-            self.assertIn(f"found no agent logs: no Claude Code or Codex sessions, and no events in {cli.shown(sources.inbox())}. Name a folder of events: atkit {command} FOLDER",
-                          said.getvalue())
-            self.assertNotIn("Reading", said.getvalue())
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said), self.assertRaises(SystemExit):
+            cli.main(["report"])
+        found = f"found no agent logs: no Claude Code or Codex sessions, and no events in {cli.shown(sources.inbox())}. Name a folder of events: atkit"
+        self.assertIn(f"{found} report FOLDER", said.getvalue())
+        self.assertNotIn("Reading", said.getvalue())
+        # The page opens all the same, for its experiments, and its labelling screen says what is missing.
+        served = []
+        with mock.patch.object(page, "serve", lambda app, port: served.append(app)):
+            self.assertEqual(cli.main(["ui"]), 0)
+        with self.assertRaisesRegex(ValueError, re.escape(f"{found} ui FOLDER")):
+            served[0].labelled()
 
 
 def codex_line(seconds, kind, **payload):
@@ -2275,7 +2280,7 @@ class TestPage(unittest.TestCase):
         return page.Check(self.results() if results is None else results, self.saved, said, size)
 
     def serve(self, check=None):
-        httpd = page.server(check or self.check())
+        httpd = page.server(page.App(check=check or self.check()))
         self.thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         self.thread.start()
         self.addCleanup(httpd.server_close)
@@ -2285,7 +2290,7 @@ class TestPage(unittest.TestCase):
     def ask(self, httpd, name, body=None, address=None, sent=None, **headers):
         """Ask the page's server for a name under its address; `body` is sent as JSON, `sent` as it is."""
         data = sent if sent is not None else None if body is None else json.dumps(body).encode()
-        request = urllib.request.Request((address or httpd.url) + name, data=data, headers={**({"Content-Type": "application/json"} if data is not None else {}), **headers})
+        request = urllib.request.Request((address or httpd.url + "labels/") + name, data=data, headers={**({"Content-Type": "application/json"} if data is not None else {}), **headers})
         try:
             with urllib.request.urlopen(request, timeout=5) as response:
                 return response.status, response.read().decode(), response.headers
@@ -2298,10 +2303,10 @@ class TestPage(unittest.TestCase):
         status, body, headers = self.ask(httpd, "")
         self.assertEqual((status, httpd.server_address[0]), (200, "127.0.0.1"))
         self.assertIn("Check the labels", body)
-        nonce = headers["Content-Security-Policy"].split("script-src 'nonce-")[1].split("'")[0]
+        nonce = headers["Content-Security-Policy"].split("'nonce-")[1].split("'")[0]
         self.assertIn("default-src 'none'", headers["Content-Security-Policy"])
         self.assertEqual((body.count(f'nonce="{nonce}"'), "{{nonce}}" in body, headers["Cache-Control"]), (2, False, "no-store"))
-        self.assertNotEqual(nonce, self.ask(httpd, "")[2]["Content-Security-Policy"].split("script-src 'nonce-")[1].split("'")[0])
+        self.assertNotEqual(nonce, self.ask(httpd, "")[2]["Content-Security-Policy"].split("'nonce-")[1].split("'")[0])
         # Without the secret there is nothing here, whatever is asked for.
         origin = f"http://127.0.0.1:{httpd.server_port}/"
         for address, name in ((origin, ""), (origin, "items"), (origin + "x" * len(httpd.token) + "/", "items"), (origin + "caf%C3%A9/", "items"), (httpd.url, "items/more"), (httpd.url, "labels.json")):
@@ -2408,17 +2413,48 @@ class TestPage(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "is not a labels file"):
                 self.check()
 
-    def test_done_on_the_page_stops_the_server(self):
-        httpd = self.serve()
-        self.assertEqual(self.ask(httpd, "stop", {})[0], 200)
-        self.thread.join(timeout=5)
-        self.assertFalse(self.thread.is_alive())
+    def test_the_page_holds_the_experiments_and_reads_the_labels_only_when_asked(self):
+        httpd = page.server(page.App(lambda: self.check()))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        status, body, headers = self.ask(httpd, "", address=httpd.url)
+        self.assertEqual((status, "<title>AtKit</title>" in body, "font-src 'self'" in headers["Content-Security-Policy"]), (200, True, True))
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"ATKIT_HOME": home}), mock.patch.object(experiments, "busy", lambda: 0.0):
+            status, body, _ = self.ask(httpd, "api/experiments", address=httpd.url)
+            self.assertEqual((status, json.loads(body)), (200, {"experiments": [], "busy": False, "running": None}))
+            self.assertEqual(self.ask(httpd, "api/experiment?name=nothing", address=httpd.url)[:2],
+                             (400, '{"error": "there is no experiment named nothing: make it with atkit experiment new nothing"}'))
+            self.assertEqual(self.ask(httpd, "api/start", {"name": "demo", "action": "delete"}, address=httpd.url)[:2], (400, '{"error": "the work is check, run or rescore"}'))
+            self.assertEqual(self.ask(httpd, "api/new", {"name": "demo"}, address=httpd.url)[:2], (400, '{"error": "not an answer"}'))
+        # The labels are read the first time they are asked for, in a thread of their own.
+        for _ in range(100):
+            shown = json.loads(self.ask(httpd, "items")[1])
+            if "items" in shown:
+                break
+            self.assertEqual(shown, {"reading": True})
+            time.sleep(0.05)
+        self.assertEqual(len(shown["items"]), 4)
+        # What stops the reading is said, and a page opened with no results to label says so.
+        def nothing():
+            raise ValueError("found no agent logs")
+        app = page.App(nothing)
+        with contextlib.suppress(ValueError):  # it may stop before this first ask returns
+            app.labels()
+        for _ in range(100):
+            if app.wrong:
+                break
+            time.sleep(0.05)
+        with self.assertRaisesRegex(ValueError, "found no agent logs"):
+            app.labels()
+        with self.assertRaisesRegex(ValueError, "no results to label"):
+            page.App().labels()
 
     def test_the_command_opens_the_page_on_the_results(self):
         served = []
         serve = page.serve
         self.addCleanup(setattr, page, "serve", serve)
-        page.serve = lambda check, port: served.append((check, port))
+        page.serve = lambda app, port: served.append((app.labelled(), port))
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         with contextlib.redirect_stderr(io.StringIO()):
@@ -3271,13 +3307,13 @@ class TestReviewRuns(Reviewed, unittest.TestCase):
         self.assertEqual(experiments.judge_sample("rev"), [])
         self.assertFalse((self.place / "judge-labels.json").exists())
         experiments.go("rev", True, tell=lambda words: None)
-        httpd = page.server(page.Judged("rev"), page="judge.html")
+        httpd = page.server(page.App())
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
 
         def ask(name, body=None):
-            status, said, headers = TestPage.ask(self, httpd, name, body)
+            status, said, headers = TestPage.ask(self, httpd, name, body, address=httpd.url + "judge/rev/")
             return status, json.loads(said) if headers.get("Content-Type") == "application/json" else said, headers
         status, body, headers = ask("")
         self.assertEqual((status, "Check the judge" in body, "default-src 'none'" in headers["Content-Security-Policy"]), (200, True, True))
@@ -3302,11 +3338,11 @@ class TestReviewRuns(Reviewed, unittest.TestCase):
         (code / "tasks.json").write_text(json.dumps({"tasks": [], "left_out": {}}))
         served = []
         # No real page is served here: a test must never wait on one, nor open a browser.
-        with mock.patch.object(page, "serve", lambda check, **settings: served.append((check, settings))):
+        with mock.patch.object(page, "serve", lambda app, **settings: served.append((sorted(app.judged), settings))):
             self.assertEqual(cli.main(["experiment", "label", "rev"]), 0)
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as said:
                 cli.main(["experiment", "label", "code"])
-        self.assertEqual([(type(check), settings) for check, settings in served], [(page.Judged, {"page": "judge.html"})])
+        self.assertEqual(served, [(["rev"], {"at": "judge/rev/"})])
         self.assertIn("not a review experiment", said.getvalue())
 
     def test_a_task_that_does_not_build_is_still_reviewed(self):

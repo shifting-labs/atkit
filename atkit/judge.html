@@ -80,7 +80,6 @@
     <p class="ask"><button type="button" class="main" id="stop">Done</button></p>
   </section>
 
-  <section id="closed" hidden><p>AtKit's page has stopped. You can close this tab.</p></section>
 </main>
 <script nonce="{{nonce}}">
   const base = location.pathname.replace(/\/$/, "");
@@ -100,7 +99,10 @@
     const options = body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)};
     const response = await fetch(`${base}/${name}`, options);
     if (response.status === 409) return null;
-    if (!response.ok) throw new Error(`${name} answered ${response.status}`);
+    if (!response.ok) {
+      const said = await response.json().catch(() => ({}));
+      throw new Error(said.error || `${name} answered ${response.status}`);
+    }
     return response.json();
   }
 
@@ -201,7 +203,7 @@
 
   for (const button of document.querySelectorAll("[data-label]")) button.addEventListener("click", () => answer(button.dataset.label));
   $("back").addEventListener("click", () => { if (at > 0) { at -= 1; draw(); } });
-  $("stop").addEventListener("click", async () => { try { await call("stop", {}); } catch (error) { /* it has stopped already */ } $("progress").textContent = ""; show("closed"); });
+  $("stop").addEventListener("click", () => location.assign(new URL("../../", location.href)));  // back to the experiments
   document.addEventListener("keydown", (event) => {
     if (event.metaKey || event.ctrlKey || event.altKey || $("label").hidden) return;
     const label = KEYS[event.key.toLowerCase()];

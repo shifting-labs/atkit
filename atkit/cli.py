@@ -171,12 +171,12 @@ def reviewed(made):
     return "\n".join(lines)
 
 
-def judged(results, makers, parser):
+def judged(results, makers):
     """The results with the judge's answers, through the lanes on this machine. It says first how many it will ask about,
     and where the words go."""
     found = lanes.available()
     if not found:
-        parser.error("the judge needs Claude Code or Codex on this machine, to ask through")
+        raise ValueError("the judge needs Claude Code or Codex on this machine, to ask through")
     asked = sum(result.label != "not kept" for result in results)
     print(f"The judge reads your next words after up to {asked} results, through {' and '.join(lane.name for lane in found)}. "
           f"Those words go to {' and '.join(lane.maker for lane in found)}.", file=sys.stderr, flush=True)
@@ -198,7 +198,7 @@ def main(argv=None):
     reporting.add_argument("--stuck", type=float, default=stages.STUCK.days, help="The days in one stage after which work counts as stuck (default: %(default)s)")
     reporting.add_argument("--out", type=Path, nargs="?", const=False,
                            help="Save the report too, as JSON files for another program to read: in this folder, or with no folder named in reports in AtKit's folder")
-    paging = commands.add_parser("ui", parents=[shared], help="Open AtKit's page on this machine, to check its labels against your own")
+    paging = commands.add_parser("ui", parents=[shared], help="Open AtKit's page on this machine: its experiments, and the check of its labels against your own")
     paging.add_argument("--labels", type=Path, help="Where the sample and your answers are kept (default: labels.json in AtKit's folder, ~/.atkit or ATKIT_HOME)")
     paging.add_argument("--port", type=int, default=0, help="The port on this machine to serve the page on (default: a free one)")
     listing = commands.add_parser("sources", help="List the logs AtKit finds by itself, or add a folder, or switch one off or on")
@@ -233,7 +233,9 @@ def main(argv=None):
             elif args.action == "results":
                 print(compared(experiments.results(args.name)))
             elif args.action == "label":
-                page.serve(page.Judged(args.name), page="judge.html")
+                app = page.App()
+                app.judge(args.name)  # an experiment with no judge to check is said here, before the page opens
+                page.serve(app, at=f"judge/{args.name}/")
             else:
                 # A stopped experiment stops what it started too: its builds and agents end with it.
                 signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
@@ -257,6 +259,27 @@ def main(argv=None):
             print(listed(sources.found(args.days), args.days, sources.gone()))
         except (ValueError, OSError) as wrong:
             parser.error(str(wrong))
+        return 0
+    if args.command == "ui":
+        def labelled():
+            """AtKit's labels on the results read now, for a person to check: read once the labelling screen is opened,
+            since that can take minutes."""
+            if not (args.events or sources.found(args.days)):
+                raise ValueError(f"found no agent logs: no Claude Code or Codex sessions, and no events in {shown(sources.inbox())}. "
+                                 "Name a folder of events: atkit ui FOLDER")
+            makers = {}
+
+            def noted(stream):
+                """The same events, with the maker of each task's agent noted on the way past."""
+                for event in stream:
+                    if event["kind"] == "turn_start" and event.get("provider"):
+                        makers.setdefault(event["task"], event["provider"])
+                    yield event
+            results = list(kept.results(noted(events.read(args.events) if args.events else sources.read(args.days)), args.repo, args.main))
+            # What was said around a result is in the agent's log alone; a folder of events holds none of it.
+            return page.Check(judged(results, makers) if args.judge else results, args.labels or sources.home() / "labels.json",
+                              None if args.events else sources.said)
+        page.serve(page.App(labelled), args.port)
         return 0
     try:
         anything = args.events or sources.found(args.days)
@@ -285,25 +308,19 @@ def main(argv=None):
         if not args.events:
             print(f"Reading the last {'day' if args.days == 1 else f'{args.days} days'} of the agents' own logs. This can take several minutes, and a smaller --days takes less.",
                   file=sys.stderr, flush=True)
-        elif args.command == "ui":
-            print("Reading the results, which can take a few minutes on a long history.", file=sys.stderr)
         results = list(kept.results(counted(source), args.repo, args.main))
         if args.judge:
-            results = judged(results, makers, parser)
-        if args.command == "ui":
-            # What was said around a result is in the agent's log alone; a folder of events holds none of it.
-            page.serve(page.Check(results, args.labels or sources.home() / "labels.json", None if args.events else sources.said), args.port)
-        else:
-            # A task whose harness names its stages is one piece of work. For any other, each result is one, and its
-            # stage is worked out from the repository.
-            after, now = timedelta(days=args.stuck), datetime.now(timezone.utc)  # one moment for the text and the files
-            unnamed = [one for one in results if one.task not in moving.last]
-            standing = sorted([*moving.progress(now, after), *stages.standing(unnamed, now, after)], key=lambda one: (one.since, one.task))
-            if args.out:
-                out.save(args.out, out.tables(results, standing, called.table(), others, now))
-            # A task's name can hold what the terminal cannot show, and that must not stop the report.
-            encoding = sys.stdout.encoding or "utf-8"
-            print(report(results, others, called.table(), standing, now).encode(encoding, "replace").decode(encoding))
+            results = judged(results, makers)
+        # A task whose harness names its stages is one piece of work. For any other, each result is one, and its
+        # stage is worked out from the repository.
+        after, now = timedelta(days=args.stuck), datetime.now(timezone.utc)  # one moment for the text and the files
+        unnamed = [one for one in results if one.task not in moving.last]
+        standing = sorted([*moving.progress(now, after), *stages.standing(unnamed, now, after)], key=lambda one: (one.since, one.task))
+        if args.out:
+            out.save(args.out, out.tables(results, standing, called.table(), others, now))
+        # A task's name can hold what the terminal cannot show, and that must not stop the report.
+        encoding = sys.stdout.encoding or "utf-8"
+        print(report(results, others, called.table(), standing, now).encode(encoding, "replace").decode(encoding))
     except (ValueError, OSError) as wrong:
         parser.error(str(wrong))
     return 0
