@@ -2420,6 +2420,10 @@ class TestPage(unittest.TestCase):
         self.addCleanup(httpd.shutdown)
         status, body, headers = self.ask(httpd, "", address=httpd.url)
         self.assertEqual((status, "<title>AtKit</title>" in body, "font-src 'self'" in headers["Content-Security-Policy"]), (200, True, True))
+        for name, kind in (("atkit.css", "text/css; charset=utf-8"), ("atkit.js", "text/javascript; charset=utf-8")):
+            self.assertEqual((self.ask(httpd, name, address=httpd.url)[0], self.ask(httpd, name, address=httpd.url)[2]["Content-Type"]), (200, kind))
+        with urllib.request.urlopen(httpd.url + "geist.woff2", timeout=5) as font:
+            self.assertEqual((font.status, font.headers["Content-Type"], font.read(4)), (200, "font/woff2", b"wOF2"))
         with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"ATKIT_HOME": home}), mock.patch.object(experiments, "busy", lambda: 0.0):
             status, body, _ = self.ask(httpd, "api/experiments", address=httpd.url)
             self.assertEqual((status, json.loads(body)), (200, {"experiments": [], "busy": False, "running": None}))
