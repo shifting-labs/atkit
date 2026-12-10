@@ -199,7 +199,7 @@ def made(sent):
         raise ValueError("an experiment needs a setup, and one or more minutes, runs and tasks")
     # Each value is joined to its option, so that one that starts with a dash is not read as another option.
     arguments = [f"--repo={sent['repo']}", f"--since={sent['since']}", *(f"--{key}={value}" for key, value in numbers.items())]
-    arguments += [f"--github={sent['github']}"] * bool(sent.get("github")) + ["--kind=review"] * (sent.get("kind") == "review")
+    arguments += [f"--github={sent.get('github')}"] * bool(sent.get("github")) + ["--kind=review"] * (sent.get("kind") == "review")
     arguments += [f"--agent={experiments.slug(one['agent'])}{'=' + one['model'] if one.get('model') else ''}{'@' + one['effort'] if one.get('effort') else ''}"
                   for one in sent["setups"]]
     experiments.start(name, "new", *arguments)

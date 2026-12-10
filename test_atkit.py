@@ -2431,6 +2431,13 @@ class TestPage(unittest.TestCase):
                              (400, '{"error": "there is no experiment named nothing: make it with atkit experiment new nothing"}'))
             self.assertEqual(self.ask(httpd, "api/start", {"name": "demo", "action": "delete"}, address=httpd.url)[:2], (400, '{"error": "the work is check, run or rescore"}'))
             self.assertEqual(self.ask(httpd, "api/new", {"name": "demo"}, address=httpd.url)[:2], (400, '{"error": "not an answer"}'))
+            # A new experiment is made by the command a person would type, each value joined to its option.
+            sent = {"name": "demo", "repo": str(Path(__file__).parent), "kind": "fix", "since": "2026-11-30", "tasks": "1", "runs": 1, "limit": 30,
+                    "setups": [{"agent": "Claude Code", "model": None, "effort": "high"}, {"agent": "Codex", "model": "model-b", "effort": None}]}
+            with mock.patch.object(experiments, "start") as started:
+                self.assertEqual(self.ask(httpd, "api/new", sent, address=httpd.url)[:2], (200, '{"started": "demo"}'))
+            self.assertEqual(started.call_args.args, ("demo", "new", f"--repo={sent['repo']}", "--since=2026-11-30", "--limit=30", "--runs=1", "--tasks=1",
+                                                       "--agent=claude-code@high", "--agent=codex=model-b"))
         # The labels are read the first time they are asked for, in a thread of their own.
         for _ in range(100):
             shown = json.loads(self.ask(httpd, "items")[1])
