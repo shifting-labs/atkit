@@ -34,7 +34,7 @@ CODE = {".java", ".kt", ".scala", ".groovy", ".py", ".js", ".jsx", ".mjs", ".cjs
 
 
 def checked(recipe):
-    """A recipe as the person left it, or ValueError saying what is wrong with it."""
+    """A recipe's own fields as the person left them, or ValueError saying what is wrong with it."""
     if not isinstance(recipe, dict):
         raise ValueError("the recipe is not a set of named commands")
     for field, kind in FIELDS.items():
@@ -46,7 +46,7 @@ def checked(recipe):
         raise ValueError('the recipe names tests by "class" or by "path"')
     if not all(isinstance(value, str) for value in recipe["env"].values()):
         raise ValueError("the recipe's env holds only text")
-    return recipe
+    return {field: recipe[field] for field in FIELDS}
 
 
 def filled(command, workspace, **values):

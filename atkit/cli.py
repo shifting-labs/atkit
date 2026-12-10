@@ -8,6 +8,7 @@ requests to fix again, and scores each run with the pull request's own tests."""
 import argparse
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
 import signal
 import sys
@@ -220,6 +221,8 @@ def main(argv=None):
                         "and an effort, such as claude-code@high; once for each setup (default: each agent on this machine, with its own default model and effort)")
     trying.add_argument("--kind", choices=("coding", "review"), default="coding", help="new: coding, agents fix the issues merged pull requests fixed; review, "
                         "reviewers comment on pull requests people commented on, on their lines (default: %(default)s)")
+    trying.add_argument("--recipe", type=json.loads, help="new: the recipe, as JSON with the fields of the one in experiment.json (default: the one AtKit "
+                        "proposes for the repository)")
     args = parser.parse_args(argv)
     if args.command == "experiment":
         try:
@@ -229,7 +232,7 @@ def main(argv=None):
                 if min(args.limit, args.runs, args.tasks) < 1:
                     parser.error("the limit, the runs and the tasks are each one or more")
                 experiments.new(args.name, args.repo, args.github, args.since, args.limit, args.runs, args.tasks, [experiments.setup(one) for one in args.agent or ()],
-                                review=args.kind == "review")
+                                review=args.kind == "review", recipe=args.recipe)
             elif args.action == "results":
                 print(compared(experiments.results(args.name)))
             elif args.action == "label":

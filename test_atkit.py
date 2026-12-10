@@ -3718,6 +3718,33 @@ class TestExperiments(Made, unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "was not started from a page"):
                 experiments.stop("demo")
 
+    def test_a_recipe_changes_until_a_run_is_saved_and_the_checks_it_made_are_cleared(self):
+        experiments.new("empty", self.repo, "owner/name", gh=str(self.gh), tell=self.told.append)  # a recipe not filled in yet still reads
+        self.assertEqual((experiments.progress("empty")["state"], experiments.progress("empty")["recipe"]["test"]), ("draft", ""))
+        with self.assertRaisesRegex(ValueError, "fill in its test and reports"):
+            experiments.go("empty", False)
+        place, more = self.made(tasks=1), {**self.RECIPE, "env": {**self.RECIPE["env"], "MORE": "1"}}
+        self.assertEqual(experiments.recipe("demo", {**self.RECIPE, "page": "its own"}), 0)  # nothing was checked yet
+        self.assertEqual(json.loads((place / "experiment.json").read_text())["recipe"], self.RECIPE)
+        experiments.go("demo", False, tell=self.told.append)
+        self.assertTrue((place / "logs" / "7.log").is_file())
+        self.assertEqual(experiments.recipe("demo", more), 3)
+        found = json.loads((place / "tasks.json").read_text())["tasks"]
+        self.assertEqual(([key for task in found for key in ("check", "existing", "baseline") if key in task], (place / "logs" / "7.log").exists()), ([], False))
+        self.assertEqual((experiments.progress("demo")["state"], experiments.progress("demo")["recipe"]["env"]["MORE"]), ("draft", "1"))
+        with self.assertRaisesRegex(ValueError, "fill in its test and reports"):
+            experiments.recipe("demo", {**self.RECIPE, "test": " "})
+        with experiments.alone("demo"), self.assertRaisesRegex(ValueError, "stop it before changing its recipe"):
+            experiments.recipe("demo", self.RECIPE)
+        experiments.go("demo", True, tell=self.told.append)
+        with self.assertRaisesRegex(ValueError, "a run is saved"):
+            experiments.recipe("demo", self.RECIPE)
+        # An experiment can be made with its recipe given, as a page makes one.
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(cli.main(["experiment", "new", "given", "--repo", str(self.repo), "--github", "owner/name", "--recipe", json.dumps(more)]), 0)
+        self.assertEqual(experiments.progress("given")["recipe"], more)
+        self.assertNotIn("recipe", said.getvalue())
+
     def test_a_new_experiment_says_what_it_needs_before_it_is_made(self):
         made = experiments.ready(self.repo, [{"agent": "Codex"}, {"agent": "Claude Code"}], gh=str(self.gh))
         self.assertEqual([(one["item"], one["ok"]) for one in made["items"]],

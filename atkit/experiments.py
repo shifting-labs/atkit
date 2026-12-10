@@ -55,12 +55,11 @@ def folder(name):
 
 
 def load(name):
-    """An experiment's settings and its tasks."""
+    """An experiment's settings and its tasks. Its recipe may not be filled in yet: work that builds checks it."""
     place = folder(name)
     if not (place / "experiment.json").is_file():
         raise ValueError(f"there is no experiment named {name}: make it with atkit experiment new {name}")
     settings = json.loads((place / "experiment.json").read_text(encoding="utf-8"))
-    recipes.checked(settings["recipe"])
     return settings, json.loads((place / "tasks.json").read_text(encoding="utf-8"))
 
 
@@ -75,9 +74,10 @@ def github(repo):
     return None
 
 
-def new(name, repo, github_name=None, since=SINCE, limit=LIMIT, count=RUNS, wanted=TASKS, agents=None, gh="gh", tell=say, review=False, address=None):
-    """Make an experiment: its settings, the recipe AtKit proposes for the repository, and its tasks, read from GitHub
-    once. `repo` is the repository's clone on this machine. A review experiment's tasks are pull requests people
+def new(name, repo, github_name=None, since=SINCE, limit=LIMIT, count=RUNS, wanted=TASKS, agents=None, gh="gh", tell=say, review=False, address=None,
+        recipe=None):
+    """Make an experiment: its settings, its recipe, by default the one AtKit proposes for the repository, and its tasks,
+    read from GitHub once. `repo` is the repository's clone on this machine. A review experiment's tasks are pull requests people
     commented on, as many as wanted, with the heads they reviewed fetched into the experiment's folder from `address`,
     by default the clone's own GitHub remote. Returns the settings."""
     place = folder(name)
@@ -99,7 +99,8 @@ def new(name, repo, github_name=None, since=SINCE, limit=LIMIT, count=RUNS, want
     twice = [name for name, count in Counter(slug(one["name"]) for one in picked).items() if count > 1]
     if twice:
         raise ValueError(f"two setups are both {twice[0]}: give them different models or efforts")
-    build, recipe = recipes.propose(root)
+    build, proposed = recipes.propose(root)
+    recipe = recipes.checked(recipe) if recipe else proposed
     if review:
         try:
             found, left = tasks.reviewed(github_name, root, since, place / "heads.git", wanted, gh, address)
@@ -115,9 +116,32 @@ def new(name, repo, github_name=None, since=SINCE, limit=LIMIT, count=RUNS, want
     tell(f"Made the experiment {name}: {len(found)} {'review ' if review else ''}tasks from {github_name}, of the pull requests merged since {since}.")
     if left:
         tell("Left out: " + ", ".join(f"{count} {why}" for why, count in sorted(left.items(), key=lambda pair: -pair[1])) + ".")
-    tell(f"The recipe is for {build}: see it, and change it where it is wrong, in {place / 'experiment.json'}." if build else
-         f"AtKit cannot tell how this repository is built: fill in the recipe in {place / 'experiment.json'}.")
+    if recipe is proposed:
+        tell(f"The recipe is for {build}: see it, and change it where it is wrong, in {place / 'experiment.json'}." if build else
+             f"AtKit cannot tell how this repository is built: fill in the recipe in {place / 'experiment.json'}.")
     return settings
+
+
+def recipe(name, changed):
+    """Change an experiment's recipe, until its first run is saved: runs built and scored under two recipes cannot be
+    compared. Every task's check, existing tests, baseline and log are cleared, since the old recipe made them, and
+    checking makes them again. Returns how many checks were cleared."""
+    settings, found = load(name)
+    place, held = folder(name), holder()
+    if held and held["experiment"] == name:
+        raise ValueError(f"the work on {name} is running: stop it before changing its recipe")
+    if any((place / "runs").glob("*/*.json")):
+        raise ValueError("a run is saved, so the recipe stays as it is: runs built and scored under two recipes cannot be compared")
+    settings["recipe"] = recipes.checked(changed)
+    cleared = 0
+    for task in found["tasks"]:
+        cleared += "check" in task
+        for key in ("check", "existing", "baseline"):
+            task.pop(key, None)
+        (place / "logs" / f"{task['id']}.log").unlink(missing_ok=True)
+    out.replace(place / "experiment.json", settings)
+    out.replace(place / "tasks.json", found)
+    return cleared
 
 
 def named(agent, model=None, effort=None):
@@ -346,6 +370,7 @@ def go(name, agents_too, tell=say):
     """Check an experiment's tasks, newest first, until as many pass as it wants; with `agents_too`, run every agent on
     each of them and score the runs too. A task's workspace is built once for all of it and removed after."""
     settings, found = load(name)
+    recipes.checked(settings["recipe"])
     if settings.get("kind") == "review":
         return reviews(name, settings, found, agents_too, tell)
     place, work = folder(name), sources.home() / "work" / name
@@ -412,6 +437,7 @@ def rescore(name, tell=say):
     another AtKit scored. Each task is built again at its starting point for it. Its check, and how its existing tests
     fared at the start, are kept as they were."""
     settings, found = load(name)
+    recipes.checked(settings["recipe"])
     if settings.get("kind") == "review":
         return rescore_reviews(name, settings, found, tell)
     place, work = folder(name), sources.home() / "work" / name
