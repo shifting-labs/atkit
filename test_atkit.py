@@ -3493,13 +3493,19 @@ class TestExperiments(Made, unittest.TestCase):
 
     def test_running_scores_every_agent_on_each_task_and_goes_on_after_a_stop(self):
         place = self.made(tasks=1)
-        experiments.go("demo", True, tell=self.told.append)
+        with mock.patch.object(experiments, "doing", wraps=experiments.doing) as said:
+            experiments.go("demo", True, tell=self.told.append)
+        # What it was doing, step by step, for a page to read while it went on; at the end, nothing.
+        self.assertEqual([(*call.args[1:], *call.kwargs.values()) for call in said.call_args_list],
+                         [("agents",), ("building", "13"), ("checking", "13"), ("building", "8"), ("checking", "8"), ("building", "7"), ("checking", "7"),
+                          ("baseline", "7"), ("running", "7", "Codex", 1), ("running", "7", "Claude Code model-a", 1), ()])
+        self.assertFalse((place / "now.json").exists())
         saved = sorted(path.name for path in (place / "runs" / "7").iterdir())
         self.assertEqual(saved, ["claude-code-model-a-1.diff", "claude-code-model-a-1.json", "claude-code-model-a-1.jsonl", "codex-1.diff", "codex-1.json", "codex-1.jsonl"])
         record = json.loads((place / "runs" / "7" / "claude-code-model-a-1.json").read_text())
-        self.assertEqual({key: record[key] for key in ("task", "setup", "agent", "model", "effort", "run", "limit", "stopped", "source_named")},
+        self.assertEqual({key: record[key] for key in ("task", "setup", "agent", "model", "effort", "run", "limit", "stopped", "source_named", "slept")},
                          {"task": "7", "setup": "Claude Code model-a", "agent": "Claude Code", "model": "model-a", "effort": None, "run": 1, "limit": 45, "stopped": False,
-                          "source_named": False})
+                          "source_named": False, "slept": 0})
         # What made the run: the agent's version, its harness at the task's start, and this AtKit, which ran and scored it.
         self.assertEqual({key: record[key] for key in ("agent_version", "harness", "ran_by", "scored_by", "model_used")},
                          {"agent_version": "9.9.9 (stand-in)", "harness": {"files": [], "fingerprint": None}, "ran_by": experiments.made_by(),
@@ -3569,9 +3575,17 @@ class TestExperiments(Made, unittest.TestCase):
             with self.assertRaisesRegex(ValueError, re.escape(words)):
                 experiments.go("demo", True, tell=self.told.append)
         self.assertFalse((self.root / "agent.jsonl").exists() and "Fix the issue" in (self.root / "agent.jsonl").read_text())  # no run started
-        with experiments.alone():
+        with experiments.alone("other"):
+            self.assertEqual(experiments.holder(), {"experiment": "other", "pid": os.getpid()})
             with self.assertRaisesRegex(ValueError, "another experiment is running"):
                 experiments.go("demo", False, tell=self.told.append)
+            self.assertEqual(experiments.holder()["experiment"], "other")  # the refused one left the name as it was
+        self.assertIsNone(experiments.holder())
+        # A process that was killed leaves its name behind, which then counts for nothing.
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()
+        (self.root / "atkit" / "experiments" / ".running").write_text(json.dumps({"experiment": "demo", "pid": gone.pid}))
+        self.assertIsNone(experiments.holder())
         with self.assertRaisesRegex(ValueError, "there is no experiment named nothing"):
             experiments.go("nothing", False)
 
@@ -3580,6 +3594,11 @@ class TestExperiments(Made, unittest.TestCase):
         with mock.patch.object(experiments, "BUSY", 0.5), mock.patch.object(experiments, "busy", lambda: next(shares)), mock.patch.object(time, "sleep") as slept:
             experiments.free(self.told.append)
         self.assertEqual((slept.call_count, self.told), (2, ["Waiting for the machine to be free before the next run."]))
+        place, shares = self.root / "place", iter([0.9, 0.4])  # an experiment's place is told it waits
+        place.mkdir()
+        with mock.patch.object(experiments, "BUSY", 0.5), mock.patch.object(experiments, "busy", lambda: next(shares)), mock.patch.object(time, "sleep"):
+            experiments.free(self.told.append, place=place)
+        self.assertEqual(json.loads((place / "now.json").read_text())["what"], "waiting")
         # What ps says every process used, over all the processors.
         printed = subprocess.CompletedProcess([], 0, stdout=" 150.0\n  50.5\n   0.0\n bad\n")
         with mock.patch.object(subprocess, "run", return_value=printed), mock.patch.object(os, "cpu_count", lambda: 4):

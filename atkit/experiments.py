@@ -155,17 +155,47 @@ def done(place, task, settings):
 
 
 @contextmanager
-def alone():
-    """Hold AtKit's experiment lock, so that one experiment runs at a time on a machine."""
+def alone(name):
+    """Hold AtKit's experiment lock for an experiment's work, so that one experiment runs at a time on a machine. The
+    lock names the experiment and the process holding it, for a page to read; when the work ends, so does what its
+    now.json said."""
     import fcntl  # ponytail: not on Windows, where experiments are untested
     path = sources.home() / "experiments" / ".running"
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w") as held:
+    with open(path, "a+") as held:  # not "w": a refused second experiment would empty the name the first wrote
         try:
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("another experiment is running on this machine") from None
-        yield
+        held.truncate(0)
+        held.write(json.dumps({"experiment": name, "pid": os.getpid()}))
+        held.flush()
+        try:
+            yield
+        finally:
+            doing(folder(name))
+            held.truncate(0)
+
+
+def holder():
+    """The experiment whose work holds the lock, as {"experiment", "pid"}, or None. A process that was killed leaves its
+    name behind, so the name counts only while that process lives."""
+    try:
+        held = json.loads((sources.home() / "experiments" / ".running").read_text(encoding="utf-8"))
+        os.kill(held["pid"], 0)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return held
+
+
+def doing(place, what=None, **about):
+    """Say in an experiment's now.json what its work is doing, such as "running" with its task, setup and run, for a page
+    to read while it goes on; with nothing, that it does nothing."""
+    path = place / "now.json"
+    if what is None:
+        path.unlink(missing_ok=True)
+    else:
+        out.replace(path, {"what": what, **about, "since": int(time.time())})
 
 
 def busy():
@@ -179,13 +209,15 @@ def busy():
     return sum(float(one) for one in printed.split() if one.replace(".", "", 1).isdigit()) / 100 / (os.cpu_count() or 1)
 
 
-def free(tell, wait=60):
+def free(tell, wait=60, place=None):
     """Wait until the machine is free: until less than half of its processors are busy. A build or a run that starts
-    on a busy machine slows what else runs there, and is slowed by it."""
+    on a busy machine slows what else runs there, and is slowed by it. An experiment's place is told it waits."""
     told = False
     while busy() > BUSY:
         if not told:
             tell("Waiting for the machine to be free before the next run.")
+            if place:
+                doing(place, "waiting")
             told = True
         time.sleep(wait)
 
@@ -254,8 +286,9 @@ def go(name, agents_too, tell=say):
     place, work = folder(name), sources.home() / "work" / name
     repo, recipe = settings["repository"], settings["recipe"]
     made_by()  # before any work, while the files read are the code that runs
-    with alone():
+    with alone(name):
         if agents_too:
+            doing(place, "agents")
             for agent, model, effort in dict.fromkeys((one["agent"], one["model"], one["effort"]) for one in settings["agents"]):
                 checked_network(agent, model, effort, work, tell)
         passed = 0
@@ -270,7 +303,8 @@ def go(name, agents_too, tell=say):
             here, log = work / task["id"], place / "logs" / f"{task['id']}.log"
             log.parent.mkdir(parents=True, exist_ok=True)
             shutil.rmtree(here, ignore_errors=True)
-            free(tell)  # a large repository's build is heavy work too
+            free(tell, place=place)  # a large repository's build is heavy work too
+            doing(place, "building", task=task["id"])
             tell(f"Task {task['id']}: building it at its starting point.")
             try:
                 def built():
@@ -284,6 +318,7 @@ def go(name, agents_too, tell=say):
                                          "experiment stopped there and the task is as it was: run it again once the network is back")
                     task["check"] = {"left_out": "it does not build at its starting point"}
                 elif "check" not in task:
+                    doing(place, "checking", task=task["id"])
                     tell(f"Task {task['id']}: checking that its tests fail before its fix and pass after.")
                     task["check"] = awake(lambda: tasks.check(task, repo, recipe, prepared, here / "check", log), tell,
                                           f"Task {task['id']}: the machine slept during its check, so it is checked again.")
@@ -291,6 +326,7 @@ def go(name, agents_too, tell=say):
                     tell(f"Task {task['id']} is left out: {task['check']['left_out']}.")
                     continue
                 if "baseline" not in task:
+                    doing(place, "baseline", task=task["id"])
                     tell(f"Task {task['id']}: running the existing tests at its starting point.")
                     task["existing"] = scoring.existing(prepared, recipe, task["files"])
                     task["baseline"] = awake(lambda: scoring.baseline(recipe, prepared, here / "baseline", task["existing"], log), tell,
@@ -315,14 +351,15 @@ def rescore(name, tell=say):
         return rescore_reviews(name, settings, found, tell)
     place, work = folder(name), sources.home() / "work" / name
     repo, recipe, now = settings["repository"], settings["recipe"], made_by()
-    with alone():
+    with alone(name):
         for task in found["tasks"]:
             stale = [path for path in sorted((place / "runs" / task["id"]).glob("*.json")) if json.loads(path.read_text(encoding="utf-8")).get("scored_by") != now]
             if not stale or "baseline" not in task:
                 continue
             here, log = work / task["id"], place / "logs" / f"{task['id']}.log"
             shutil.rmtree(here, ignore_errors=True)
-            free(tell)
+            free(tell, place=place)
+            doing(place, "building", task=task["id"])
             tell(f"Task {task['id']}: building it at its starting point, to score {len(stale)} saved runs again.")
             try:
                 def built():
@@ -345,7 +382,8 @@ def rescore(name, tell=say):
                             return scoring.score(task, recipe, copy, repo, task["existing"], task["baseline"], log)
                         finally:
                             shutil.rmtree(copy.parent, ignore_errors=True)
-                    free(tell)
+                    free(tell, place=place)
+                    doing(place, "rescoring", task=task["id"], setup=record.get("setup", record["agent"]), run=record["run"])
                     who = f"{record.get('setup', record['agent'])}, run {record['run']}"
                     scored = awake(once, tell, f"Task {task['id']}: the machine slept while {who} was scored, so it is scored again.")
                     out.replace(path, {**record, "score": scored, "scored_by": now})
@@ -365,12 +403,14 @@ def attempt(name, settings, task, prepared, one, run, here, log, tell):
     argv = argv_of(one["model"], one["effort"])
     if not argv:
         raise ValueError(f"{one['agent']} is not installed on this machine")
-    free(tell)
+    free(tell, place=place)
+    doing(place, "running", task=task["id"], setup=one["name"], run=run)
     made = {"agent_version": runs.version(argv), "harness": runs.harness(settings["repository"], task["start"]), "ran_by": made_by(), "scored_by": made_by()}
     tell(f"Task {task['id']}: {one['name']}, run {run}, for up to {settings['limit']} minutes.")
-    copy = here / f"{slug(one['name'])}-{run}" / settings["github"].split("/")[1]
+    copy, tries = here / f"{slug(one['name'])}-{run}" / settings["github"].split("/")[1], []
 
     def once():
+        tries.append(1)
         copy.parent.mkdir(parents=True, exist_ok=True)
         try:
             measured = runs.run(argv, usage, task, prepared, copy, saved.with_suffix(""), settings["recipe"], settings["limit"] * 60, env, settings["repository"])
@@ -379,7 +419,7 @@ def attempt(name, settings, task, prepared, one, run, here, log, tell):
             shutil.rmtree(copy.parent, ignore_errors=True)
     measured, scored = awake(once, tell, f"Task {task['id']}: the machine slept during {one['name']}'s run or its scoring, so it runs again.")
     out.replace(saved, {"task": task["id"], "setup": one["name"], "agent": one["agent"], "model": one["model"], "effort": one["effort"], "run": run,
-                        "limit": settings["limit"], **made, **measured, "score": scored})
+                        "limit": settings["limit"], **made, **measured, "slept": len(tries) - 1, "score": scored})
     tell(f"Task {task['id']}: {one['name']} {'solved it' if scored['solved'] else 'did not solve it'}.")
 
 
@@ -394,7 +434,8 @@ def reviews(name, settings, found, agents_too, tell):
     place, work = folder(name), sources.home() / "work" / name
     heads, recipe = place / "heads.git", settings["recipe"]
     made_by()  # before any work, while the files read are the code that runs
-    with alone():
+    with alone(name):
+        doing(place, "agents")
         for agent, model, effort in dict.fromkeys((one["agent"], one["model"], one["effort"]) for one in settings["agents"]):
             checked_network(agent, model, effort, work, tell)
         for task in wanted:
@@ -403,7 +444,8 @@ def reviews(name, settings, found, agents_too, tell):
             here, log = work / task["id"], place / "logs" / f"{task['id']}.log"
             log.parent.mkdir(parents=True, exist_ok=True)
             shutil.rmtree(here, ignore_errors=True)
-            free(tell)
+            free(tell, place=place)
+            doing(place, "building", task=task["id"])
             tell(f"Task {task['id']}: building it at the commit its reviewers first commented on.")
             try:
                 def built():
@@ -437,12 +479,14 @@ def review_attempt(name, settings, task, prepared, one, run, here, tell):
         if not argv:
             raise ValueError(f"{one['agent']} is not installed on this machine")
         version = runs.version(argv)
-    free(tell)
+    free(tell, place=place)
+    doing(place, "reviewing", task=task["id"], setup=one["name"], run=run)
     made = {"agent_version": version, "harness": runs.harness(place / "heads.git", task["start"]), "ran_by": made_by()}
     tell(f"Task {task['id']}: {one['name']} reviews it, run {run}, for up to {settings['limit']} minutes.")
-    copy = here / f"{slug(one['name'])}-{run}" / settings["github"].split("/")[1]
+    copy, tries = here / f"{slug(one['name'])}-{run}" / settings["github"].split("/")[1], []
 
     def once():
+        tries.append(1)
         copy.parent.mkdir(parents=True, exist_ok=True)
         try:
             if "command" in one:
@@ -457,7 +501,7 @@ def review_attempt(name, settings, task, prepared, one, run, here, tell):
     if "command" in one and written:
         measured = {**measured, **written["usage"]}
     record = {"task": task["id"], "setup": one["name"], **{key: one.get(key) for key in ("agent", "model", "effort", "command")}, "run": run,
-              "limit": settings["limit"], **made, **measured, "review": written, "unread": why}
+              "limit": settings["limit"], **made, **measured, "slept": len(tries) - 1, "review": written, "unread": why}
     marks = mark(place, task, record)
     out.replace(saved, {**record, "score": marks, "scored_by": made_by()})
     tell(f"Task {task['id']}: {one['name']} " + (f"wrote {len(written['comments'])} comments, which raise {sum(map(bool, marks['points']))} of its "
@@ -479,11 +523,12 @@ def rescore_reviews(name, settings, found, tell):
     """Mark a review experiment's saved reviews again under this AtKit, the ones another AtKit marked: the judge reads
     each saved review again, and no reviewer runs."""
     place, now, by_id = folder(name), made_by(), {task["id"]: task for task in found["tasks"]}
-    with alone():
+    with alone(name):
         for path in sorted((place / "runs").glob("*/*.json")):
             record = json.loads(path.read_text(encoding="utf-8"))
             if record.get("scored_by") == now or record["task"] not in by_id:
                 continue
+            doing(place, "rescoring", task=record["task"], setup=record["setup"], run=record["run"])
             out.replace(path, {**record, "score": mark(place, by_id[record["task"]], record), "scored_by": now})
             tell(f"Task {record['task']}: {record['setup']}, run {record['run']}, is marked again.")
 
