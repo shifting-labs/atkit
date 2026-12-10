@@ -616,7 +616,9 @@ function experiment(main, name, view) {
   function render() {
     document.title = `AtKit: ${name}`;
     if (!one) return drawNotes(ui.failed, () => problem(ui.failed));
-    const pick = view || (one.done === 0 && !["running", "waiting"].includes(one.state) ? "tasks" : "running");
+    // Until a run is saved, a fix experiment's work is checking its tasks, even while it waits, unless an agent is at work.
+    const atWork = ["agents", "running", "reviewing"].includes(one.now?.what);
+    const pick = view || (one.kind === "fix" && one.done === 0 && !atWork ? "tasks" : "running");
     const [id, words] = KINDS[one.kind] || KINDS.fix;
     drawKind(one.kind, () => tile(id, "lg", { tip: words, "data-key": "kind" }));
     const judges = [...new Set((results?.agents || []).flatMap((row) => row.judges || []))];
