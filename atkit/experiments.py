@@ -14,10 +14,12 @@ from pathlib import Path
 import random
 import re
 import shutil
+import signal
 import socket
 import statistics
 import subprocess
 import sys
+import threading
 import time
 
 from atkit import judge, kept, lanes, marking, out, recipes, runs, scoring, sources, tasks
@@ -37,6 +39,7 @@ BUSY = 0.5  # the share of the machine's processors in use above which a run wai
 SLEPT = 60  # the seconds the wall clock may run ahead of the steady one before the machine counts as having slept
 INSTALL = {"Claude Code": "npm install -g @anthropic-ai/claude-code", "Codex": "npm install -g @openai/codex"}  # each agent's own install command
 CUT = 200_000  # the characters of a change or a log a page is sent at most
+RUNNER = [sys.executable, "-m", "atkit.cli", "experiment"]  # how a page starts an experiment's work: as a person would
 
 
 def say(words):
@@ -188,6 +191,65 @@ def holder():
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return held
+
+
+def started(name):
+    """Where the work a page started for an experiment is kept: its record, and what it said. Not in the experiment's
+    own folder, which a new experiment's work makes."""
+    folder(name)
+    return sources.home() / "experiments" / ".runner" / f"{name}.json", sources.home() / "experiments" / ".runner" / f"{name}.txt"
+
+
+def start(name, action, *arguments):
+    """Start an experiment's work, an `atkit experiment` action with its arguments, as a process of its own, which goes
+    on when the page and its server close; what it says is kept. Work other than making an experiment is refused at once
+    while another experiment's work holds the lock."""
+    record, said = started(name)
+    held = holder()
+    if action != "new" and held:
+        raise ValueError(f"the experiment {held['experiment']} is running on this machine")
+    record.parent.mkdir(parents=True, exist_ok=True)
+    with open(said, "w", encoding="utf-8") as kept_words:
+        process = subprocess.Popen([*RUNNER, action, name, *arguments], stdin=subprocess.DEVNULL, stdout=kept_words, stderr=subprocess.STDOUT,
+                                   start_new_session=True)
+    began = {"action": action, "pid": process.pid, "started": int(time.time())}
+    out.replace(record, began)
+
+    def ended():  # waiting also reaps it, so that it does not linger as the server's zombie
+        code = process.wait()
+        out.replace(record, {**began, "code": code, "ended": int(time.time())})
+    threading.Thread(target=ended, daemon=True).start()
+    return process
+
+
+def runner(name, lines=20):
+    """The work a page last started for an experiment, as {"action", "pid", "started"}, with whether it still runs, the
+    last lines it said, and, where the server that started it saw it end, its exit "code" and when it "ended". None
+    where a page started none."""
+    record, said = started(name)
+    try:
+        found = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    try:
+        os.kill(found["pid"], 0)
+        running = "code" not in found
+    except OSError:
+        running = False
+    words = said.read_text(encoding="utf-8", errors="replace").splitlines() if said.is_file() else []
+    return {**found, "running": running, "said": words[-lines:]}
+
+
+def stop(name):
+    """Stop the work a page started for an experiment, and all it started, as Ctrl-C would: the runs it finished are
+    kept, and running it again goes on from there."""
+    found = runner(name)
+    if not found or not found["running"]:
+        held = holder()
+        if held and held["experiment"] == name:
+            raise ValueError(f"the work on {name} was not started from a page: stop it where it runs")
+        raise ValueError(f"nothing runs for {name}")
+    os.killpg(found["pid"], signal.SIGTERM)
 
 
 def doing(place, what=None, **about):

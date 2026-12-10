@@ -3630,6 +3630,46 @@ class TestExperiments(Made, unittest.TestCase):
             self.assertEqual(experiments.outcome({**base, **more, "score": {**base["score"], **score}}), said)
         self.assertEqual(experiments.outcome({"review": None}), "reviewed")
 
+    def ended(self, name):
+        """The work a page started, once the server that started it saw it end."""
+        for _ in range(600):
+            found = experiments.runner(name)
+            if "code" in found:
+                return found
+            time.sleep(0.1)
+        self.fail(f"the work on {name} did not end")
+
+    def test_a_page_starts_an_experiments_work_which_goes_on_until_it_is_stopped(self):
+        self.made(tasks=1)
+        self.assertIsNone(experiments.runner("demo"))
+        # The command as a person runs it, on a machine that counts as free, as it does in this test's own process.
+        free = "import sys\nfrom atkit import cli, experiments\nexperiments.BUSY = 10 ** 6\nsys.exit(cli.main(sys.argv[1:]))"
+        with mock.patch.object(experiments, "RUNNER", [sys.executable, "-c", free, "experiment"]):
+            experiments.start("demo", "check").wait(300)
+        found = self.ended("demo")
+        self.assertEqual((found["action"], found["code"], found["running"], found["said"][-1]), ("check", 0, False, "All 1 tasks pass the check."))
+        # Work that is stopped ends with what it started, and says so.
+        waits = "import signal, sys, time\nsignal.signal(signal.SIGTERM, lambda *_: sys.exit(143))\nprint('working', flush=True)\ntime.sleep(60)"
+        with mock.patch.object(experiments, "RUNNER", [sys.executable, "-c", waits]):
+            process = experiments.start("demo", "run")
+        for _ in range(100):
+            if experiments.runner("demo")["said"] == ["working"]:
+                break
+            time.sleep(0.1)
+        self.assertTrue(experiments.runner("demo")["running"])
+        experiments.stop("demo")
+        process.wait(30)
+        self.assertEqual((self.ended("demo")["code"], self.ended("demo")["running"]), (143, False))
+        with self.assertRaisesRegex(ValueError, "nothing runs for demo"):
+            experiments.stop("demo")
+        # While another experiment's work holds the lock no other starts, and work started elsewhere is stopped there.
+        with experiments.alone("other"):
+            with self.assertRaisesRegex(ValueError, "the experiment other is running on this machine"):
+                experiments.start("demo", "run")
+        with experiments.alone("demo"):
+            with self.assertRaisesRegex(ValueError, "was not started from a page"):
+                experiments.stop("demo")
+
     def test_a_new_experiment_says_what_it_needs_before_it_is_made(self):
         made = experiments.ready(self.repo, [{"agent": "Codex"}, {"agent": "Claude Code"}], gh=str(self.gh))
         self.assertEqual([(one["item"], one["ok"]) for one in made["items"]],
