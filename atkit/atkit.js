@@ -726,7 +726,7 @@ function experiment(main, name, view) {
             cnt(kept, "check", "t-ok", one.kind === "fix" ? `${plural(kept, "task")} kept: their tests fail before the fix and pass after it` : `${plural(kept, "task")} kept`, "kept"),
             cnt(out, "out", "", `${plural(out, "task")} left out`, "out"),
             cnt(checking, "run", "t-run", `${plural(checking, "task")} checking now`, "checking"),
-            cnt(waiting, "wait", "", `${plural(waiting, "task")} not checked yet; checking stops once ${count(one.wanted)} are kept`, "waiting")),
+            cnt(waiting, "wait", "", `${plural(waiting, "task")} not checked yet; checking stops at ${count(one.wanted)} kept`, "waiting")),
           state(one, null));
       });
 
@@ -753,8 +753,8 @@ function experiment(main, name, view) {
       const notTaken = Object.entries(one.left_out || {}).map(([words, n]) => `${count(n)} ${n === 1 ? words : words.replace(/^(\w+?)s\b/, "$1")}`);
       drawFoot(JSON.stringify([checked.length, waiting, notTaken]), () => [
         checked.length > 0 && waiting > 0 && h("p", { class: "cap muted" }, kept >= one.wanted
-          ? `${count(waiting)} more pull requests were not checked: ${count(one.wanted)} are kept.`
-          : `${count(waiting)} more pull requests wait. Checking stops when ${count(one.wanted)} are kept.`),
+          ? `Not checked: ${plural(waiting, "more pull request")}, since the tasks wanted are kept.`
+          : `Waiting to be checked: ${plural(waiting, "more pull request")}. Checking stops at ${count(one.wanted)} kept.`),
         // ponytail: the reason's first word loses its s for many ("names" → "name"); a reason starting with "has" would need its own words
         notTaken.length > 0 && h("p", { class: "cap muted" }, `Not taken when made: ${notTaken.join(", ")}`)]);
     };
