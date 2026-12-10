@@ -219,12 +219,13 @@ atkit ui
 atkit ui --days 3
 ```
 
-`atkit ui` opens AtKit's page in your browser. It shows 30 results one at a time, without AtKit's label, and you press
+`atkit ui` opens AtKit's page in your browser. Its Labelling screen reads the agents' logs the first time it is opened,
+which can take a few minutes. It shows 30 results one at a time, without AtKit's label, and you press
 Kept, Not kept or Cannot tell. Each answer is saved at once in `~/.atkit/labels.json`, so you can stop and
 come back; `--labels` names another file. When every result has an answer, the page shows how often you and AtKit
 agree, with a range, a count for every pair of labels, and each result with both labels and AtKit's signs. It says
 the labels match when the whole range lies at 80% or over, that they do not when it lies under, and otherwise that
-it is not clear yet. Done on the page stops it.
+it is not clear yet. Done goes back to the experiments, and Ctrl-C where `atkit ui` runs stops the page.
 
 The page is served to your own machine only, at an address that holds a secret, and it loads nothing from anywhere
 else. The labels file holds each result's task, its time and your answer: no path and no text.
@@ -267,6 +268,5 @@ In a copy of the source, `examples/label_by_hand.py` is a small host of its own,
 - Where several turns of work are committed together, a later turn that changes an earlier one's lines for a new
   wish reads as rework of the earlier one. AtKit cannot tell a new wish from a repair before the commit.
 - The search for a result's commit asks git once for each result, which is slow on a long history.
-- The local page has its first screen only, the check of the labels.
 - There is a writer for Python only. A service in another language writes the lines itself.
 - A commit is looked for in the week after a result, so work that was committed later reads as not committed.

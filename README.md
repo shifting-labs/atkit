@@ -50,6 +50,9 @@ With `--kind review`, an experiment compares code reviewers instead: each review
 a merged pull request, and a judge counts the people's points it raised and the comments the author's later changes
 back. A reviewer is a setup, or a command of your own that writes its review in the shape GitHub takes.
 
+`atkit ui` opens the same experiments on a page in your browser: make one, check its tasks, run it, stop it and read
+its results there, without the terminal. Its work goes on when the page is closed.
+
 ## Try it
 
 AtKit needs Python 3.11 or newer, and Git. Its tests run on Linux and macOS, and have not run on Windows.

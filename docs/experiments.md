@@ -40,6 +40,20 @@ run or a scoring that the machine slept through is done again, since tests that 
 a Mac sleeps when its lid is closed. A build that fails while the machine cannot reach the network stops the experiment
 and leaves its task as it was, since the build needs the network.
 
+## On a page
+
+```sh
+atkit ui
+```
+
+`atkit ui` opens AtKit's page in your browser, served to your own machine only. Its Experiments screen lists each
+experiment with its setups, its progress and its state, and does what the commands above do. New experiment checks
+what an experiment needs on this machine before it is made. Then the page checks its tasks, runs it, stops it and shows
+its results: each setup's solved share with its range, each task's runs beside the pull request's own change, and a
+review experiment's judge check. The work runs as its own process, the same `atkit experiment` command, so it goes on
+when the page is closed, and the page shows where it is when it is opened again. Whether each agent is signed in, and
+that its sandbox blocks the network, is checked when a run starts, since that asks its model.
+
 ## Tasks
 
 `new` reads the pull requests merged since `--since`, newest first. It leaves out a pull request that:
