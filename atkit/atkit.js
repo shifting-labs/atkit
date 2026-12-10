@@ -31,7 +31,7 @@ function h(tag, props = {}, ...kids) {
   for (const [key, value] of Object.entries(props)) {
     if (value == null || value === false) continue;
     if (key === "class") el.className = value;
-    else if (key === "tip") tip(el, value);
+    else if (key === "tip") tip(el, ...[value].flat());
     else if (key.startsWith("on")) el.addEventListener(key.slice(2), value);
     else el.setAttribute(key, value === true ? "" : value);
   }
@@ -179,12 +179,12 @@ function live(every, ask, fail) {
   document.addEventListener("visibilitychange", tick);
   leave.push(stop);
   tick();
-  return stop;
+  return { stop, now: tick };
 }
 
 const routes = [
   [/^#\/new$/, newExperiment],
-  [/^#\/experiment\/([A-Za-z0-9._-]+)$/, experiment],
+  [/^#\/experiment\/([A-Za-z0-9._-]+)(?:\/(tasks|running|results)|\/task\/([^/]+))?$/, experiment],
   [/^/, experiments],
 ];
 
@@ -302,7 +302,7 @@ function newExperiment(main) {
   const badge = h("span", { class: "badge muted", hidden: true }, "proposed");
   const summary = h("summary", {}, icon("chev", "chev muted"), h("span", { class: "lbl" }, "Recipe"), badge);
   const recipe = h("div");
-  const longest = h("p", { class: "longest num" }), sum = h("p", { class: "cap muted num" });
+  const longest = h("p", { class: "big longest num" }), sum = h("p", { class: "cap muted num" });
   const readiness = h("section", { class: "card", "aria-labelledby": "ready" }), drawReady = drawer(readiness);
   const missing = h("span", { class: "cap muted" });
   const create = h("button", { type: "button", class: "btn btn-primary", disabled: true, onclick: make }, "Create");
@@ -480,10 +480,10 @@ function newExperiment(main) {
       return failed(error.message);
     }
     say(`Making ${sent.name}`);
-    const stop = live(2000, async () => {
+    const poll = live(2000, async () => {
       const { runner } = await api(`api/runner?${new URLSearchParams({ name: sent.name })}`);
       if (!runner || runner.running) return going(runner?.said?.at(-1));
-      stop();
+      poll.stop();
       if (runner.code === 0) location.hash = `#/experiment/${sent.name}`;
       else failed(`${sent.name} was not made.`, runner.said);
     }, (error) => drawStatus(`error ${error.message}`, () => problem(error.message)));
@@ -527,17 +527,362 @@ function copy(pre) {
   return button;
 }
 
-// An experiment: its own screens come later; for now its name and state.
+// 3 · Tasks and 4 · Running: one screen per experiment. The route names its view; without one the state picks it.
 
-function experiment(main, name) {
-  document.title = `AtKit: ${name}`;
-  const now = h("div"), draw = drawer(now);
-  main.append(h("div", { class: "page" }, h("div", {}, h("a", { class: "cap muted", href: "#/" }, "Experiments"), h("h1", { class: "crumb wrap", tabindex: "-1" }, name)), now));
-  live(3000, async () => {
-    const one = await api(`api/experiment?${new URLSearchParams({ name })}`);
+const RUNS = {
+  solved: ["check", "t-ok", "Solved"],
+  not_solved: ["unsolved", "t-bad", "Not solved"],
+  not_built: ["build", "t-bad", "Did not build"],
+  broke: ["broke", "t-bad", "Broke a test"],
+  removed: ["removed", "t-bad", "Removed tests"],
+  time: ["time", "t-time", "Time ran out"],
+  failed: ["x", "t-bad", "Not solved, did not build, broke a test, removed tests or ran out of time"],
+  reviewed: ["reviewed", "t-done", "Reviewed"],
+  running: ["run", "t-run", "Running"],
+  waiting: ["wait", "", "Waiting"],
+  undone: ["wait", "", "Not done"],
+};
+const SAVED = ["solved", "not_solved", "not_built", "broke", "removed", "time", "reviewed"];
+const CHECKS = { kept: ["check", "t-ok", "Kept"], checking: ["run", "t-run", "Checking"], left_out: ["out", "", "Left out"], waiting: ["wait", "", "Waiting"] };
+const DOING = { building: "Building at the starting point", baseline: "Running the existing tests", checking: "Running its tests before and after the fix" };
+const WORK = { new: "Making the experiment", check: "Checking tasks", run: "Running", rescore: "Rescoring" };
+const cache = new Map(); // the last answer for each experiment, so switching its views draws at once
+
+const sentence = (words) => words[0].toUpperCase() + words.slice(1);
+const letter = (i) => String.fromCharCode(65 + i);
+const named = (setup) => [setup.agent, setup.model, setup.effort].filter(Boolean).join(" · ");
+const minutes = (since) => Math.max(0, Math.round((Date.now() / 1000 - since) / 60));
+const clock = (epoch) => new Date(epoch * 1000).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const when = (epoch) => new Date(epoch * 1000).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const compact = (n) => new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(n).replace(/(\d)([KMBT])$/, "$1 $2");
+
+function day(iso) {
+  const at = new Date(iso);
+  return at.toLocaleDateString("en-US", { month: "short", day: "numeric", year: at.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+}
+
+function took(seconds) {
+  const h = Math.floor(seconds / 3600), m = Math.floor((seconds % 3600) / 60);
+  return h ? `${count(h)} h ${String(m).padStart(2, "0")} m` : `${m} m`;
+}
+
+function some(items, one, many) {
+  const shown = items.slice(0, 8).join(", ");
+  return `${count(items.length)} ${items.length === 1 ? one : many}: ${shown}${items.length > 8 ? `, and ${count(items.length - 8)} more` : ""}`;
+}
+
+// Icon counts in a fixed order, zeros left out.
+function counts(tally, key) {
+  return Object.keys(RUNS).filter((outcome) => tally[outcome]).map((outcome) => {
+    const [id, cls, word] = RUNS[outcome];
+    return h("span", { class: "cnt", tip: `${plural(tally[outcome], "run")}: ${word}`, "data-key": `${key} ${outcome}` }, tile(id, `sm ${cls}`), count(tally[outcome]));
+  });
+}
+
+function runTile(run) {
+  const [id, cls, word] = RUNS[run.outcome];
+  const words = `Run ${run.run}: ${word}${run.slept > 0 ? ". Done again: the machine slept through it." : ""}`;
+  // Dense grids show the tile alone: its words are on hover and for screen readers, not a tab stop per run.
+  const el = tile(id, `sm ${cls}${run.slept > 0 ? " redo" : ""}`, { role: "img", "aria-label": words });
+  el.dataset.tip = words;
+  return el;
+}
+
+function experiment(main, name, view, task) {
+  if (task) {
+    view = "task";
+    try {
+      task = decodeURIComponent(task);
+    } catch {} // a hand-typed address that is not valid percent-encoding names no task
+  }
+  const ui = { confirm: false, posting: false, error: "", failed: "", reason: "", more: false, shown: 20, filter: "all", find: "" };
+  const kind = h("span"), github = h("p", { class: "mono cap muted crumb wrap" });
+  const acts = h("div", { class: "acts" }), steps = h("nav", { class: "tabs steps", "aria-label": "Steps" });
+  const notes = h("div", { class: "notes" }), body = h("div", { class: "view" });
+  const [drawKind, drawActs, drawSteps, drawNotes] = [kind, acts, steps, notes].map(drawer);
+  main.append(h("div", { class: "page tight exp" },
+    h("div", { class: "top" },
+      h("div", {}, h("a", { class: "cap muted", href: "#/" }, "Experiments"), h("div", { class: "titled" }, kind, h("h1", { class: "wrap", tabindex: "-1" }, name)), github),
+      acts),
+    steps, notes, body));
+  let one = cache.get(name), shown = null, drawView = null;
+  const poll = live(3000, async () => {
+    one = await api(`api/experiment?${new URLSearchParams({ name })}`);
+    cache.set(name, one);
+    ui.failed = "";
     machine(one.busy);
-    draw(JSON.stringify([one.state, one.versions, one.judge, one.done]), () => state(one, null));
-  }, (error) => draw(error.message, () => problem(error.message)));
+    render();
+  }, (error) => {
+    ui.failed = error.message;
+    render();
+  });
+  if (one) render();
+
+  function render() {
+    document.title = `AtKit: ${name}`;
+    if (!one) return drawNotes(ui.failed, () => problem(ui.failed));
+    const pick = view || (one.done === 0 && !["running", "waiting"].includes(one.state) ? "tasks" : "running");
+    const [id, words] = KINDS[one.kind] || KINDS.fix;
+    drawKind(one.kind, () => tile(id, "lg", { tip: words, "data-key": "kind" }));
+    github.textContent = one.github;
+    drawActs(JSON.stringify([one.state, one.kept >= one.wanted, one.runner?.running, ui.confirm]), actions);
+    drawSteps(pick, () => [["tasks", "Tasks"], ["running", "Running"], ["results", "Results"]].map(([to, label]) =>
+      h("a", { href: `#/experiment/${name}/${to}`, "aria-current": to === pick ? "page" : null, "data-key": to }, label)));
+    const note = notice();
+    drawNotes(JSON.stringify([ui.error, ui.failed, note?.key]), () => [ui.error && problem(ui.error), ui.failed && problem(ui.failed), note?.make()]);
+    if (pick !== shown) {
+      shown = pick;
+      drawView = { tasks: tasksView, running: runningView }[pick]?.() || placeholder(pick);
+    }
+    drawView();
+  }
+
+  function actions() {
+    const working = one.runner?.running || ["checking", "running", "waiting", "rescoring"].includes(one.state);
+    const results = (cls, label) => h("a", { class: `btn ${cls}`, href: `#/experiment/${name}/results`, "data-key": "results" }, label);
+    const start = (action, cls, id, label, off) =>
+      h("button", { type: "button", class: `btn ${cls}`, disabled: off, "data-key": action, onclick: () => post("start", { name, action }) }, icon(id), label);
+    if (working) {
+      const checking = one.state === "checking";
+      return [h("button", { type: "button", class: "btn btn-danger", "aria-expanded": String(ui.confirm), "data-key": "stop", onclick: () => ask(!ui.confirm) },
+        icon("stop"), checking ? "Stop checking" : "Stop"),
+      ui.confirm && h("div", { class: "card confirm", role: "dialog", "aria-label": `Stop ${name}?`, onkeydown: (event) => event.key === "Escape" && ask(false) },
+        h("h3", { class: "wrap" }, `Stop ${name}?`),
+        h("p", { class: "muted" }, checking ? "Tasks checked so far are kept." : "Finished runs are kept. The run in progress is thrown away."),
+        h("div", {},
+          h("button", { type: "button", class: "btn btn-ghost btn-sm", "data-key": "keep", onclick: () => ask(false) }, checking ? "Keep checking" : "Keep running"),
+          h("button", { type: "button", class: "btn btn-outline btn-sm danger", "data-key": "yes", onclick: () => post("stop", { name }) }, "Yes, stop")))];
+    }
+    if (one.state === "stopped") return [results("btn-outline", "Results so far"), start("run", "btn-primary", "play", "Continue")];
+    if (one.state === "finished") return results("btn-primary", "Results");
+    const run = start("run", one.state === "draft" ? "btn-outline" : "btn-primary", "play", "Run all", one.kept < one.wanted);
+    return one.state === "draft" && one.kind === "fix" ? [start("check", "btn-primary", "checking", "Check tasks"), run] : run;
+  }
+
+  function ask(open) {
+    ui.confirm = open;
+    render();
+    acts.querySelector(`[data-key="${open ? "yes" : "stop"}"]`)?.focus();
+  }
+
+  async function post(path, sent) {
+    if (ui.posting) return;
+    ui.posting = true;
+    ui.confirm = false;
+    ui.error = "";
+    try {
+      await api(`api/${path}`, sent);
+    } catch (error) {
+      ui.error = error.message;
+    }
+    ui.posting = false;
+    render();
+    poll.now();
+  }
+
+  // At most one notice about the experiment itself: its work ended badly, it waits for the machine, or it stopped.
+  function notice() {
+    const runner = one.runner;
+    if (runner && !runner.running && runner.code != null && runner.code !== 0 && runner.code !== 143) {
+      const words = `${WORK[runner.action] || "Its work"} ended with an error.`;
+      return { key: JSON.stringify(runner), make: () => problem(words, runner.said) };
+    }
+    if (one.state === "waiting") {
+      const since = one.now?.since;
+      return { key: `waiting ${since && minutes(since)}`, make: () => h("div", { class: "notice warn" }, tile("machine", "t-wait"),
+        h("div", {}, h("b", {}, "Waiting for the machine"), h("span", { class: "muted" }, "Another program is using most of the processor. The next run starts when it is free.")),
+        since && h("span", { class: "cap muted num", tip: `Waiting since ${clock(since)}`, "data-key": "since" }, `${minutes(since)} min`)) };
+    }
+    if (one.state === "stopped") {
+      return { key: `stopped ${one.done} ${runner?.ended}`, make: () => h("div", { class: "notice" }, tile("pause"),
+        h("div", {}, h("b", {}, `Stopped at ${count(one.done)} of ${plural(one.planned, "run")}`),
+          h("span", { class: "muted" }, `Finished runs are kept. Continue does the other ${count(one.planned - one.done)}.`)),
+        runner?.ended && h("span", { class: "cap muted num" }, when(runner.ended))) };
+    }
+    return null;
+  }
+
+  // 3 · Tasks: what checking kept and left out, newest first.
+  function tasksView() {
+    const [sum, reasons, list, foot] = [h("div"), h("div"), h("div"), h("div", { class: "notes" })];
+    body.replaceChildren(sum, reasons, list, foot);
+    const [drawSum, drawReasons, drawList, drawFoot] = [sum, reasons, list, foot].map(drawer);
+    return () => {
+      const by = (check) => one.tasks.filter((each) => each.check === check).length;
+      const [kept, out, checking, waiting] = ["kept", "left_out", "checking", "waiting"].map(by);
+      const cnt = (n, id, cls, words, key) => n > 0 && h("span", { class: "cnt", tip: words, "data-key": key }, tile(id, cls), count(n));
+      drawSum(JSON.stringify([kept, out, checking, waiting, one.wanted, one.state, one.versions, one.judge]), () => {
+        const bar = h("i");
+        bar.style.width = `${Math.min(100, Math.floor((100 * kept) / (one.wanted || 1)))}%`;
+        return h("section", { class: "card sum" },
+          h("div", {}, h("div", { class: "kept" }, h("span", { class: "big num" }, count(kept)), h("span", { class: "muted" }, `of ${count(one.wanted)} wanted kept`)),
+            h("div", { class: "prog" }, bar)),
+          h("div", { class: "cnts" },
+            cnt(kept, "check", "t-ok", one.kind === "fix" ? `${plural(kept, "task")} kept: their tests fail before the fix and pass after it` : `${plural(kept, "task")} kept`, "kept"),
+            cnt(out, "out", "", `${plural(out, "task")} left out`, "out"),
+            cnt(checking, "run", "t-run", `${plural(checking, "task")} checking now`, "checking"),
+            cnt(waiting, "wait", "", `${plural(waiting, "task")} not checked yet; checking stops once ${count(one.wanted)} are kept`, "waiting")),
+          state(one, null));
+      });
+
+      const why = new Map();
+      one.tasks.forEach((each) => each.why && why.set(each.why, (why.get(each.why) || 0) + 1));
+      const ranked = [...why].sort((a, b) => b[1] - a[1]);
+      if (ui.reason && !why.has(ui.reason)) ui.reason = "";
+      drawReasons(JSON.stringify([ranked, ui.reason]), () => ranked.length > 0 && h("section", { class: "reasons", "aria-labelledby": "why" },
+        h("h3", { id: "why" }, "Left out, by reason"),
+        h("div", {}, ranked.map(([words, n]) => h("button", { type: "button", class: "fbtn", "aria-pressed": String(ui.reason === words), "data-key": `why ${words}`,
+          onclick: () => ((ui.reason = ui.reason === words ? "" : words), (ui.more = false), render()) }, sentence(words), h("span", { class: "badge num" }, count(n)))))));
+
+      const checked = one.tasks.filter((each) => each.check !== "waiting");
+      const rows = (checked.length ? checked : one.tasks).filter((each) => !ui.reason || each.why === ui.reason);
+      const visible = ui.more ? rows : rows.slice(0, 12);
+      drawList(JSON.stringify([visible, rows.length, one.now]), () => h("section", { class: "card", "aria-label": "Tasks, newest first" },
+        h("div", { class: "trow head cap muted" }, h("span"), h("span", {}, "Pull request · newest first"), h("span", {}, "Merged"),
+          h("span", {}, "Files"), h("span", {}, "Tests"), h("span", {}, "State")),
+        visible.map(taskRow),
+        rows.length > visible.length && h("div", { class: "more" },
+          h("button", { type: "button", class: "btn btn-ghost btn-sm", "data-key": "more", onclick: () => more(visible.length) },
+            icon("chev", "chev"), `Show ${count(rows.length - visible.length)} more${checked.length ? " checked" : ""}`))));
+
+      const notTaken = Object.entries(one.left_out || {}).map(([words, n]) => `${count(n)} ${n === 1 ? words : words.replace(/^(\w+?)s\b/, "$1")}`);
+      drawFoot(JSON.stringify([checked.length, waiting, notTaken]), () => [
+        checked.length > 0 && waiting > 0 && h("p", { class: "cap muted" }, kept >= one.wanted
+          ? `${count(waiting)} more pull requests were not checked: ${count(one.wanted)} are kept.`
+          : `${count(waiting)} more pull requests wait. Checking stops when ${count(one.wanted)} are kept.`),
+        // ponytail: the reason's first word loses its s for many ("names" → "name"); a reason starting with "has" would need its own words
+        notTaken.length > 0 && h("p", { class: "cap muted" }, `Not taken when made: ${notTaken.join(", ")}`)]);
+    };
+
+    function more(from) {
+      ui.more = true;
+      render();
+      list.querySelectorAll(".trow:not(.head) a")[from]?.focus();
+    }
+  }
+
+  function taskRow(each) {
+    const [id, cls, word] = CHECKS[each.check] || CHECKS.waiting;
+    const doing = each.check === "checking" && one.now?.task === each.id ? DOING[one.now.what] : null;
+    return h("div", { class: "trow" },
+      tile(id, cls),
+      h("div", { class: "wrap" }, taskLink(each)),
+      h("span", { class: "num muted" }, day(each.merged)),
+      each.files.length ? h("span", { class: "cnt muted", tip: some(each.files.map((path) => path.split("/").pop()), "file changed", "files changed"), "data-key": `files ${each.id}` },
+        icon("file"), each.files.length) : h("span"),
+      each.tests.length ? h("span", { class: "cnt muted", tip: some(each.tests, "deciding test", "deciding tests"), "data-key": `tests ${each.id}` },
+        icon("flask"), each.tests.length) : h("span"),
+      h("div", { class: "wrap" }, h("b", {}, word), (each.why || doing) && h("div", { class: "cap muted" }, each.why ? sentence(each.why) : doing)));
+  }
+
+  function taskLink(each) {
+    return h("a", { class: "task", href: `#/experiment/${name}/task/${encodeURIComponent(each.id)}`, "data-key": `task ${each.id}` },
+      h("span", { class: "muted num" }, `#${each.pull}`), ` ${each.title}`);
+  }
+
+  // 4 · Running: a row per kept task, a column per setup, a tile per run.
+  function runningView() {
+    const [stats, key, grid, foot] = [h("div"), h("div"), h("div"), h("div")];
+    const filter = h("select", { class: "in", "aria-label": "Show tasks", onchange: () => ((ui.filter = filter.value), (ui.shown = 20), render()) });
+    const find = h("input", { class: "in", type: "search", placeholder: "Find a task", "aria-label": "Find a task", autocomplete: "off",
+      oninput: () => ((ui.find = find.value.trim().toLowerCase()), (ui.shown = 20), render()) });
+    const filters = h("div", { class: "filters" }, filter, h("div", { class: "find" }, icon("search", "muted"), find));
+    body.replaceChildren(stats, key, filters, grid, foot);
+    const [drawStats, drawKey, drawGrid, drawFoot] = [stats, key, grid, foot].map(drawer);
+    let options = "";
+    return () => {
+      const going = one.runner?.running || ["running", "waiting", "rescoring", "checking"].includes(one.state);
+      const at = one.now && ["running", "reviewing"].includes(one.now.what) ? one.now : null;
+      const rows = one.tasks.filter((each) => each.check === "kept").slice(0, one.wanted).map((each) => ({
+        task: each,
+        cells: one.setups.map((setup) => Array.from({ length: one.runs }, (_, i) => {
+          const run = i + 1;
+          return (each.runs[setup.name] || []).find((saved) => saved.run === run)
+            || { run, outcome: at && at.task === each.id && at.setup === setup.name && at.run === run ? "running" : going ? "waiting" : "undone" };
+        })),
+      }));
+      const n = one.setups.length, lump = n > 4;
+      const total = {}, per = one.setups.map(() => ({})), lumped = one.setups.map(() => ({}));
+      rows.forEach((row) => row.cells.forEach((cell, s) => cell.forEach((run) => {
+        total[run.outcome] = (total[run.outcome] || 0) + 1;
+        if (SAVED.includes(run.outcome)) {
+          per[s][run.outcome] = (per[s][run.outcome] || 0) + 1;
+          const side = ["solved", "reviewed"].includes(run.outcome) ? run.outcome : "failed";
+          lumped[s][side] = (lumped[s][side] || 0) + 1;
+        }
+      })));
+
+      drawStats(JSON.stringify([one.state, one.runner?.running && minutes(one.runner.started), one.seconds, one.tokens, one.done, one.planned, one.redone, one.versions, one.judge]), () => {
+        const live = one.runner?.running;
+        const bar = h("i");
+        bar.style.width = `${one.planned ? Math.floor((100 * one.done) / one.planned) : 0}%`;
+        const stat = (label, id, value, more, words, key) => h("div", { class: "stat" }, h("span", { class: "cap muted" }, id && icon(id), label),
+          h("b", words ? { tip: [words, `${value}: ${words}`], "data-key": key } : {}, value), more);
+        return h("section", { class: "card stats" },
+          h("div", { class: "stat" }, h("span", { class: "cap muted" }, "State"), state(one, null)),
+          stat(live ? "Time so far" : "Run time", "timer", took(live ? Date.now() / 1000 - one.runner.started : one.seconds)),
+          stat("Tokens", "coins", compact(one.tokens), null, `${count(one.tokens)} tokens, in and out`, "tokens"),
+          stat("Runs", null, `${count(one.done)} of ${count(one.planned)}`, h("div", { class: "prog" }, bar)),
+          one.redone > 0 && stat("Done again", "moon", count(one.redone), h("span", { class: "cap muted" }, "after sleep"),
+            `${plural(one.redone, "run")} done again because the machine slept through ${one.redone === 1 ? "it" : "them"}`, "redone"));
+      });
+
+      drawKey(JSON.stringify([one.setups, per]), () => h("section", { class: `card key${n > 3 ? "" : " few"}`, "aria-labelledby": "setups" },
+        h("h3", { id: "setups" }, "Setups"),
+        h("div", {}, one.setups.map((setup, s) => h("div", {}, h("span", { class: "letter" }, letter(s)), h("span", { class: "wrap" }, named(setup)),
+          h("span", { class: "cnts cap" }, counts(per[s], `key ${s}`)))))));
+
+      const tasksWith = (outcome) => rows.filter((row) => row.cells.some((cell) => cell.some((run) => run.outcome === outcome))).length;
+      const choices = [["all", `All tasks · ${count(rows.length)}`],
+        ...[...SAVED, going ? "waiting" : "undone"].filter((outcome) => total[outcome]).map((outcome) => [outcome, `${RUNS[outcome][2]} · ${count(tasksWith(outcome))}`])];
+      if (!choices.some(([value]) => value === ui.filter)) ui.filter = "all";
+      if (JSON.stringify(choices) !== options) {
+        options = JSON.stringify(choices);
+        filter.replaceChildren(...choices.map(([value, label]) => h("option", { value }, label)));
+      }
+      filter.value = ui.filter;
+      filters.hidden = rows.length <= 20;
+
+      const matched = rows.filter((row) => (ui.filter === "all" || row.cells.some((cell) => cell.some((run) => run.outcome === ui.filter)))
+        && (!ui.find || `#${row.task.pull} ${row.task.title}`.toLowerCase().includes(ui.find)));
+      const visible = matched.slice(0, ui.shown);
+      drawGrid(JSON.stringify([visible.map((row) => [row.task.id, row.cells]), matched.length, n]), () => {
+        const section = h("section", { class: "card", "aria-label": "Runs by task and setup" },
+          h("div", { class: "g head" }, h("div", {}, h("h3", {}, "Tasks"), h("div", { class: "cnts cap" }, counts(total, "total"))),
+            one.setups.map((setup, s) => h("div", { class: "wrap" },
+              n > 3 ? h("span", { class: "letter", tip: [named(setup), `${letter(s)}: ${named(setup)}`], "data-key": `head ${s}` }, letter(s))
+                : h("div", { class: "cap clamp", tip: named(setup), "data-key": `head ${s}` }, named(setup)),
+              h("div", { class: "cnts cap" }, counts(lump ? lumped[s] : per[s], `head ${s}`))))),
+          visible.map((row) => h("div", { class: "g" }, taskLink(row.task),
+            row.cells.map((cell, s) => h("div", { class: "cell" }, h("span", { class: "letter sm", "aria-hidden": "true" }, letter(s)),
+              h("div", { class: "runs", role: "group", "aria-label": named(one.setups[s]) }, cell.map(runTile)))))),
+          !visible.length && h("p", { class: "more muted" }, "No task matches."),
+          matched.length > visible.length && h("div", { class: "more" },
+            h("button", { type: "button", class: "btn btn-ghost btn-sm", "data-key": "more", onclick: () => more(visible.length) },
+              icon("chev", "chev"), `Show ${count(matched.length - visible.length)} more tasks`),
+            h("span", { class: "cap muted" }, "Opens 20 at a time.")));
+        section.style.setProperty("--n", n);
+        section.style.setProperty("--w", n > 4 ? "92px" : "150px");
+        section.style.setProperty("--m", Math.min(n, 4));
+        return section;
+      });
+      drawFoot(going, () => going && h("p", { class: "cap muted" }, "You can close this page. AtKit keeps running and this page catches up when you come back."));
+    };
+
+    function more(from) {
+      ui.shown += 20;
+      render();
+      grid.querySelectorAll(".g:not(.head) > a")[from]?.focus();
+    }
+  }
+
+  // Results and a task's own screen come in the next step.
+  function placeholder(pick) {
+    const each = pick === "task" ? one.tasks.find((candidate) => candidate.id === task) : null;
+    swap(body, each && h("h2", { class: "wrap" }, `#${each.pull} ${each.title}`),
+      h("p", { class: "muted" }, pick === "task" ? "This task's runs are not shown here yet." : "Results are not shown here yet."));
+    return () => {};
+  }
 }
 
 addEventListener("hashchange", () => {
