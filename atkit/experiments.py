@@ -35,6 +35,8 @@ BAR = 80  # the share, in percent, of those both decide on which the person and 
 WORD = re.compile(r"[a-z]+")  # an effort: a model's own name may hold an @, as in vendor@date, but not a plain word after it
 BUSY = 0.5  # the share of the machine's processors in use above which a run waits
 SLEPT = 60  # the seconds the wall clock may run ahead of the steady one before the machine counts as having slept
+INSTALL = {"Claude Code": "npm install -g @anthropic-ai/claude-code", "Codex": "npm install -g @openai/codex"}  # each agent's own install command
+CUT = 200_000  # the characters of a change or a log a page is sent at most
 
 
 def say(words):
@@ -589,8 +591,9 @@ def results(name):
     checked = [task for task in found["tasks"] if "check" in task]
     # Runs scored by different AtKits may have been scored by different rules, and are not to be compared as they are.
     scorers = sorted({record.get("scored_by") or "unknown" for one in settings["agents"] for record in ran(place, one)})
+    planned = settings["tasks"] * len(settings["agents"]) * settings["runs"]
     made = {"experiment": name, "github": settings["github"], "tasks": sum(not task["check"].get("left_out") for task in checked), "checked": len(checked),
-            "scored_by": scorers, "agents": rows, "gaps": []}
+            "scored_by": scorers, "planned": planned, "partial": sum(row["runs"] for row in rows) < planned, "agents": rows, "gaps": []}
     names = [one["name"] for one in settings["agents"]]
     for at, first in enumerate(names):
         for second in names[at + 1:]:
@@ -599,6 +602,130 @@ def results(name):
                                  "more": first if low is not None and low > 0 else second if high is not None and high < 0 else None})
     out.replace(place / "results.json", made)
     return made
+
+
+def outcome(record):
+    """A saved run's one outcome, as a screen shows it: a review run was reviewed; a fix run solved its task, or else the
+    first that holds of: the time limit stopped it, its change did not build, it broke an existing test, it removed
+    tests, and its task's own tests still fail."""
+    if "review" in record:
+        return "reviewed"
+    score = record["score"]
+    for holds, said in ((score["solved"], "solved"), (record.get("stopped"), "time"), (not score["built"], "not_built"), (score["regressions"], "broke"),
+                        (score.get("removed"), "removed")):
+        if holds:
+            return said
+    return "not_solved"
+
+
+def progress(name):
+    """An experiment as its screens show it while it is made, checked and run: its settings, each task with its check and
+    the outcome of each of its saved runs by setup, the runs done of all it plans, the tokens and minutes they took,
+    the versions of AtKit that scored them, and what its work is doing now. Its state is the first that holds of:
+    waiting for the machine, rescoring, checking (no run yet) and running while its work holds the lock; else finished,
+    stopped, ready to run (enough tasks kept, or a review experiment's) and draft."""
+    settings, found = load(name)
+    place, review, held = folder(name), settings.get("kind") == "review", holder()
+    working = bool(held) and held["experiment"] == name
+    now = json.loads((place / "now.json").read_text(encoding="utf-8")) if working and (place / "now.json").is_file() else None
+    records = [json.loads(path.read_text(encoding="utf-8")) for path in (place / "runs").glob("*/*.json")]
+    cells = {}
+    for record in sorted(records, key=lambda one: one["run"]):
+        setup = record.get("setup") or named(record["agent"], record.get("model"), record.get("effort"))["name"]  # older records did not name it
+        cells.setdefault(record["task"], {}).setdefault(setup, []).append({"run": record["run"], "outcome": outcome(record), "slept": record.get("slept", 0)})
+    rows = []
+    for task in found["tasks"]:
+        check = task.get("check") or {}
+        state = "kept" if review or (check and not check.get("left_out")) else "left_out" if check else \
+            "checking" if now and now.get("task") == task["id"] and now["what"] in ("building", "checking", "baseline") else "waiting"
+        rows.append({"id": task["id"], "title": task.get("title"), "pull": task.get("pull"), "merged": task.get("merged"), "files": task.get("files", []),
+                     "tests": check.get("proves", []), "check": state, "why": check.get("left_out"), "runs": cells.get(task["id"], {})})
+    planned, done, what = settings["tasks"] * len(setups(settings)) * settings["runs"], len(records), (now or {}).get("what")
+    kept_tasks = sum(row["check"] == "kept" for row in rows)
+    if working:
+        state = {"waiting": "waiting", "rescoring": "rescoring"}.get(what) or ("checking" if not done and what in ("building", "checking", "baseline") else "running")
+    else:
+        state = "finished" if done >= planned else "stopped" if done else "ready" if review or kept_tasks >= settings["tasks"] else "draft"
+    judged = None
+    if review:
+        labels = place / "judge-labels.json"
+        held_labels = json.loads(labels.read_text(encoding="utf-8")) if labels.is_file() else {"drawn": [], "answers": {}}
+        whole = bool(held_labels["drawn"]) and len(held_labels["answers"]) == len(held_labels["drawn"])
+        judged = {"labelled": len(held_labels["answers"]), "of": len(held_labels["drawn"]), "checked": whole and judge_agreement(name)["checked"]}
+    return {"name": name, "kind": "review" if review else "fix", "github": settings["github"], "repository": settings["repository"], "since": settings["since"],
+            "limit": settings["limit"], "runs": settings["runs"], "wanted": settings["tasks"], "recipe": settings["recipe"],
+            "setups": [{key: one.get(key) for key in ("name", "agent", "model", "effort")} for one in setups(settings)],
+            "state": state, "now": now, "kept": kept_tasks, "done": done, "planned": planned,
+            "tokens": sum((record.get("input") or 0) + (record.get("output") or 0) for record in records),
+            "seconds": round(sum(record.get("seconds") or 0 for record in records)), "redone": sum(record.get("slept", 0) > 0 for record in records),
+            "versions": sorted({record.get("scored_by") or "unknown" for record in records}), "judge": judged,
+            "left_out": found.get("left_out") or {}, "tasks": rows}
+
+
+def listed():
+    """Every experiment on this machine, the newest made first, each as `progress` gives it without its tasks. A folder
+    that does not read as an experiment is left out."""
+    found = []
+    for path in (sources.home() / "experiments").glob("*/experiment.json"):
+        try:
+            one = progress(path.parent.name)
+        except (ValueError, OSError, KeyError, TypeError):
+            continue
+        found.append((path.stat().st_mtime, {key: value for key, value in one.items() if key != "tasks"}))
+    return [one for _, one in sorted(found, key=lambda pair: -pair[0])]
+
+
+def ready(repo, agents=(), gh="gh"):
+    """What a new experiment needs on this machine, checked without asking any model, for a host to show before it is
+    made: each item with whether it holds, whether the experiment needs it to be made, and the step and the command
+    that make it hold; the repository's GitHub name; and the recipe AtKit proposes, with what it is for. Whether each
+    agent is signed in and its sandbox blocks the network is checked when a run starts, since that asks its model."""
+    root = kept.toplevel(str(Path(repo).expanduser().resolve())) if repo else None
+    github_name = github(root) if root else None
+    try:
+        signed = subprocess.run([gh, "auth", "status"], capture_output=True, timeout=60).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        signed = False
+    items = [{"item": "Repository folder found", "ok": bool(root), "needed": True, "step": "Clone the repository, then give the folder it is in."},
+             {"item": "GitHub repository known", "ok": bool(github_name), "needed": True, "step": "Name the clone's GitHub repository as a remote of it.",
+              "command": "git remote add upstream https://github.com/OWNER/NAME.git"},
+             {"item": "GitHub reachable for reading pull requests", "ok": signed, "needed": True, "step": "Sign in to GitHub's command line tool.", "command": "gh auth login"}]
+    for agent in dict.fromkeys(one["agent"] for one in agents):
+        argv = AGENTS[agent][0]() if agent in AGENTS else None
+        items.append({"item": f"{agent} installed", "ok": bool(argv), "needed": True, "version": runs.version(argv) if argv else None,
+                      "step": f"Install {agent}." if agent in AGENTS else f"AtKit runs {' and '.join(AGENTS)}.", "command": INSTALL.get(agent)})
+    build, recipe = recipes.propose(root) if root else (None, None)
+    items.append({"item": "Recipe proposed", "ok": bool(build), "needed": False,
+                  "step": "AtKit cannot tell how this repository is built: once the experiment is made, fill in the recipe in its experiment.json."})
+    return {"items": items, "github": github_name, "build": build, "recipe": recipe}
+
+
+def cut(text):
+    """Text for a page, at most CUT characters of it, and whether there was more."""
+    return {"text": text[:CUT], "cut": len(text) > CUT}
+
+
+def detail(name, task_id, lines=40):
+    """A fix task as its detail screen shows it: the task and its check; each saved run with its outcome, its numbers,
+    its score and its change; the pull request's own change, read from the clone; and the last lines of the task's
+    build and test log, all of them with None."""
+    settings, found = load(name)
+    task = next((one for one in found["tasks"] if one["id"] == task_id), None)
+    if task is None:
+        raise ValueError(f"{name} has no task {task_id}")
+    place, saved = folder(name), []
+    for path in sorted((place / "runs" / task_id).glob("*.json")):
+        record, change = json.loads(path.read_text(encoding="utf-8")), path.with_suffix(".diff")
+        saved.append({"setup": record.get("setup") or named(record["agent"], record.get("model"), record.get("effort"))["name"], "run": record["run"],
+                      "outcome": outcome(record), "seconds": record.get("seconds"), "input": record.get("input"), "output": record.get("output"),
+                      "slept": record.get("slept", 0), "score": record.get("score"),
+                      "change": cut(change.read_text(encoding="utf-8", errors="replace")) if change.is_file() else None})
+    failed, fix = kept.git(settings["repository"], "diff", task["start"], task["merge"]) if task.get("merge") else (True, "")
+    log = place / "logs" / f"{task_id}.log"
+    said = log.read_text(encoding="utf-8", errors="replace").splitlines() if log.is_file() else []
+    return {"task": {key: task.get(key) for key in ("id", "title", "pull", "merged", "issues", "files", "tests")}, "check": task.get("check"),
+            "runs": sorted(saved, key=lambda one: (one["setup"], one["run"])), "fix": None if failed else cut(fix),
+            "log": said[-lines:] if lines else said, "log_lines": len(said)}
 
 
 def batched(task):
@@ -649,6 +776,8 @@ def review_results(name, settings, found):
     scorers = sorted({record.get("scored_by") or "unknown" for one in setups(settings) for record in ran(place, one)})
     made = {"experiment": name, "github": settings["github"], "kind": "review", "tasks": len(found["tasks"]), "points": sum(len(task["points"]) for task in found["tasks"]),
             "batched": sum(map(len, together.values())), "scored_by": scorers, "agents": rows, "gaps": [], "judge": judge_agreement(name)}
+    made["planned"] = settings["tasks"] * len(setups(settings)) * settings["runs"]
+    made["partial"] = sum(row["runs"] for row in rows) < made["planned"]
     names = [one["name"] for one in setups(settings)]
     for kind, by_setup in raised_by.items():
         for at, first in enumerate(names):

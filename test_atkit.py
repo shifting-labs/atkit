@@ -3147,6 +3147,9 @@ class TestReviewRuns(Reviewed, unittest.TestCase):
     def test_every_setup_reviews_each_task_and_its_review_is_kept(self):
         told = []
         experiments.go("rev", True, tell=told.append)
+        made = experiments.progress("rev")
+        self.assertEqual((made["kind"], made["judge"], made["tasks"][0]["runs"]["Codex"][0]["outcome"]),
+                         ("review", {"labelled": 0, "of": 0, "checked": False}, "reviewed"))
         codex = self.saved("21", "codex-1")
         self.assertEqual(codex["review"], {"body": "", "comments": [{"path": "app.py", "start_line": 5, "line": 6, "side": "RIGHT", "body": "name it double"},
                                                                     {"path": "app.py", "start_line": None, "line": None, "side": "RIGHT", "body": "a whole file"}],
@@ -3588,6 +3591,56 @@ class TestExperiments(Made, unittest.TestCase):
         self.assertIsNone(experiments.holder())
         with self.assertRaisesRegex(ValueError, "there is no experiment named nothing"):
             experiments.go("nothing", False)
+
+    def test_a_host_reads_the_experiments_their_progress_and_a_tasks_detail(self):
+        place = self.made(tasks=1)
+        self.assertEqual([(one["name"], one["kind"], one["state"], one["done"], one["planned"]) for one in experiments.listed()], [("demo", "fix", "draft", 0, 2)])
+        experiments.go("demo", False, tell=self.told.append)
+        self.assertEqual(experiments.listed()[0]["state"], "ready")
+        experiments.go("demo", True, tell=self.told.append)
+        made = experiments.progress("demo")
+        self.assertEqual((made["state"], made["done"], made["planned"], made["kept"], made["now"], made["versions"], made["redone"]),
+                         ("finished", 2, 2, 1, None, [experiments.made_by()], 0))
+        self.assertEqual([(row["id"], row["check"], row["why"]) for row in made["tasks"]],
+                         [("13", "left_out", "none of its tests fails at the starting point and passes at the merge"),
+                          ("8", "left_out", "its tests do not build at the starting point"), ("7", "kept", None)])
+        self.assertEqual(made["tasks"][2]["runs"], {"Codex": [{"run": 1, "outcome": "solved", "slept": 0}],
+                                                    "Claude Code model-a": [{"run": 1, "outcome": "solved", "slept": 0}]})
+        # While its work holds the lock, it says what that work is doing.
+        with experiments.alone("demo"):
+            experiments.doing(place, "waiting")
+            self.assertEqual(experiments.progress("demo")["state"], "waiting")
+            experiments.doing(place, "running", task="7", setup="Codex", run=2)
+            self.assertEqual((experiments.progress("demo")["state"], experiments.progress("demo")["now"]["setup"]), ("running", "Codex"))
+        # A task's runs, the pull request's own change, and the last lines of its log.
+        detail = experiments.detail("demo", "7", lines=2)
+        self.assertEqual([(one["setup"], one["run"], one["outcome"]) for one in detail["runs"]], [("Claude Code model-a", 1, "solved"), ("Codex", 1, "solved")])
+        self.assertIn("+    return a + b", detail["fix"]["text"])
+        self.assertIn("+def test_add():", detail["fix"]["text"])
+        self.assertEqual((len(detail["log"]), detail["log_lines"] > 2, detail["task"]["issues"][0]["title"]), (2, True, "Issue 7"))
+        with self.assertRaisesRegex(ValueError, "demo has no task 99"):
+            experiments.detail("demo", "99")
+        # A run that is gone leaves the experiment stopped, with partial results.
+        (place / "runs" / "7" / "codex-1.json").unlink()
+        self.assertEqual((experiments.progress("demo")["state"], experiments.results("demo")["partial"]), ("stopped", True))
+        # A run's one outcome is the first that holds.
+        base = {"score": {"solved": False, "built": True, "regressions": [], "removed": 0}, "stopped": False}
+        for score, more, said in (({"solved": True}, {"stopped": True}, "solved"), ({"built": False}, {"stopped": True}, "time"), ({"built": False}, {}, "not_built"),
+                                  ({"regressions": ["t"], "removed": 1}, {}, "broke"), ({"removed": 1}, {}, "removed"), ({}, {}, "not_solved")):
+            self.assertEqual(experiments.outcome({**base, **more, "score": {**base["score"], **score}}), said)
+        self.assertEqual(experiments.outcome({"review": None}), "reviewed")
+
+    def test_a_new_experiment_says_what_it_needs_before_it_is_made(self):
+        made = experiments.ready(self.repo, [{"agent": "Codex"}, {"agent": "Claude Code"}], gh=str(self.gh))
+        self.assertEqual([(one["item"], one["ok"]) for one in made["items"]],
+                         [("Repository folder found", True), ("GitHub repository known", False), ("GitHub reachable for reading pull requests", True),
+                          ("Codex installed", True), ("Claude Code installed", True), ("Recipe proposed", False)])
+        self.assertEqual((made["items"][3]["version"], made["items"][-1]["needed"]), ("9.9.9 (stand-in)", False))
+        self.git("remote", "add", "upstream", "git@github.com:owner/name.git")
+        made = experiments.ready(self.repo, gh="false")  # signed out of GitHub
+        self.assertEqual((made["github"], [one["ok"] for one in made["items"]], made["items"][2]["command"]), ("owner/name", [True, True, False, False], "gh auth login"))
+        nowhere = experiments.ready(self.root / "nowhere", [{"agent": "Other"}], gh=str(self.gh))
+        self.assertEqual([one["ok"] for one in nowhere["items"]], [False, False, True, False, False])
 
     def test_work_waits_until_less_than_half_of_the_machine_is_busy(self):
         shares = iter([0.9, 0.6, 0.4])
