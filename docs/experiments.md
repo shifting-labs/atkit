@@ -74,7 +74,13 @@ holds an abstract class runs through the classes below it in its module.
 ## The recipe
 
 `new` proposes a recipe for Maven, Gradle, pytest or npm, and saves it in the experiment's `experiment.json`. Change
-it there where it is wrong.
+it there where it is wrong, or give your own with `--recipe` as JSON.
+
+On the page, New experiment shows the proposal as a form, one field for each part, and Copy from fills it with the
+recipe of another experiment on the same GitHub repository. The Tasks screen changes the recipe until a run is saved.
+A change there clears the checks the old recipe made, so Check tasks checks the tasks again. Once a run is saved, the
+recipe is locked, since runs built and scored with two recipes cannot be compared. A task left out because it does not
+build links to its log, which shows where the recipe went wrong.
 
 | Field | What it holds |
 | --- | --- |
