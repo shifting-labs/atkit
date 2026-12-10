@@ -1,87 +1,90 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="ak">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AtKit: check the judge</title>
+<link rel="stylesheet" href="../../atkit.css">
 <style nonce="{{nonce}}">
-  :root {
-    color-scheme: light dark;
-    --ink: #1d1d1b; --soft: #66665f; --line: #dcdbd4; --paper: #f8f7f3; --card: #ffffff; --code: #f1f0ea; --accent: #275d4f; --on-accent: #ffffff; --mark: #8a4b12;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root { --ink: #eceae4; --soft: #a5a49c; --line: #3b3b37; --paper: #161614; --card: #1f1f1c; --code: #262622; --accent: #8fcab5; --on-accent: #0f211b; --mark: #e0a96b; }
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  main { max-width: 52rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
-  header { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; margin-bottom: 1.5rem; }
-  h1 { font-size: 1.35rem; font-weight: 600; margin: 0; }
-  p { margin: 0 0 0.75rem; }
-  .soft { color: var(--soft); }
-  .small { font-size: 0.875rem; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 1.1rem 1.25rem; }
-  .card:focus { outline: none; }
-  .part + .part { border-top: 1px solid var(--line); margin-top: 1rem; padding-top: 1rem; }
-  .title { color: var(--soft); font-size: 0.8rem; letter-spacing: 0.02em; margin-bottom: 0.35rem; }
-  .words { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
-  pre { font: 0.8125rem/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--code); border-radius: 6px; padding: 0.6rem 0.75rem;
-        margin: 0 0 0.6rem; overflow-x: auto; white-space: pre; }
-  .ask { margin: 1.5rem 0 0.75rem; }
-  .answers { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
-  button { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 0.55rem 0.95rem; cursor: pointer; }
-  button:hover { border-color: var(--soft); }
-  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  button[aria-pressed="true"], button.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-  button.plain { border-color: transparent; background: none; color: var(--soft); padding-inline: 0.4rem; }
-  button:disabled { opacity: 0.45; cursor: default; }
-  kbd { font: 0.75rem ui-monospace, SFMono-Regular, Menlo, monospace; opacity: 0.7; margin-left: 0.4rem; }
-  ul { list-style: none; margin: 0; padding: 0; }
-  li { padding: 0.6rem 0; border-bottom: 1px solid var(--line); }
-  li p { margin: 0; overflow-wrap: anywhere; }
-  .differs { color: var(--mark); }
-  .verdict { font-size: 1.2rem; margin-bottom: 0.4rem; }
-  [hidden] { display: none !important; }
+  .ak main { max-width: 832px; margin: 0 auto; padding: 32px 24px 48px; }
+  .ak main > .head { margin: 4px 0 24px; }
+  .ak main > section:not(.notice) { display: flex; flex-direction: column; gap: 12px; }
+  .ak #card { padding: 16px 20px; }
+  .ak #card:focus { outline: none; }
+  .ak .part + .part { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 16px; }
+  .ak .part > div:first-child { margin-bottom: 6px; }
+  .ak .part > .code { margin-bottom: 8px; }
+  .ak .words { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .ak .ask { margin-top: 12px; }
+  .ak .answers { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .ak .verdict { display: flex; gap: 12px; align-items: center; }
+  .ak .verdict p { font-size: 18px; line-height: 28px; font-weight: 600; }
+  .ak #each { margin: 0; padding: 0 20px; list-style: none; }
+  .ak #each li { padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .ak #each li:last-child { border-bottom: 0; }
+  .ak #each p { margin: 0; overflow-wrap: anywhere; }
+  .ak .differs { color: var(--warning-text); }
 </style>
 </head>
 <body>
+<svg class="sprite" aria-hidden="true">
+<symbol id="alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4M12 17h.01"></path></symbol>
+<symbol id="check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"></path></symbol>
+<symbol id="x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"></path></symbol>
+<symbol id="wait" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="3 3.2"></circle></symbol>
+</svg>
+<header class="bar">
+<span class="brandname">AtKit</span>
+<nav class="tabs" aria-label="Screens"><a href="../../labels/">Labelling</a><a href="../../">Experiments</a></nav>
+</header>
 <main>
-  <header>
+  <nav class="crumbs cap muted" aria-label="Breadcrumb"><a href="../../">Experiments</a><span>/</span><a class="wrap" id="named" href="../../">Experiment</a><span>/</span><span>Judge check</span></nav>
+  <div class="head">
     <h1>Check the judge</h1>
-    <span class="soft small" id="progress" aria-live="polite"></span>
-  </header>
+    <span class="muted cap" id="progress" aria-live="polite"></span>
+  </div>
 
-  <section id="loading"><p class="soft">Loading the sample.</p></section>
+  <section id="loading"><p class="muted">Loading the sample.</p></section>
 
-  <section id="failed" hidden>
-    <p>The page could not reach AtKit. It may have been stopped.</p>
-    <p class="soft small" id="why"></p>
+  <section id="failed" class="notice warn" hidden>
+    <span class="tile t-wait"><svg><use href="#alert"></use></svg></span>
+    <div>
+      <p>The page could not reach AtKit. It may have been stopped.</p>
+      <p class="muted cap wrap" id="why"></p>
+    </div>
   </section>
 
-  <section id="empty" hidden><p>The judge has answered nothing yet: run the experiment's reviewers first.</p></section>
+  <section id="empty" class="notice" hidden>
+    <span class="tile"><svg><use href="#wait"></use></svg></span>
+    <div><p>The judge has answered nothing yet: run the experiment's reviewers first.</p></div>
+  </section>
 
   <section id="label" hidden>
-    <p class="soft">A model judged each review in this experiment: whether a reviewer's comment raises a point a person made on the pull request, and whether the author's later changes back a comment. Here is a sample of its answers, without them. Say what you think of each, and at the end AtKit shows how often the judge agrees with you.</p>
+    <p class="muted">A model judged each review in this experiment: whether a reviewer's comment raises a point a person made on the pull request, and whether the author's later changes back a comment. Here is a sample of its answers, without them. Say what you think of each, and at the end AtKit shows how often the judge agrees with you.</p>
     <div class="card" id="card" tabindex="-1"></div>
     <p class="ask" id="question"></p>
     <div class="answers">
-      <button type="button" data-label="yes">Yes<kbd>Y</kbd></button>
-      <button type="button" data-label="no">No<kbd>N</kbd></button>
-      <button type="button" data-label="not clear">Cannot tell<kbd>U</kbd></button>
-      <button type="button" class="plain" id="back">Back</button>
+      <button type="button" class="btn btn-outline" data-label="yes">Yes<kbd class="kbd">Y</kbd></button>
+      <button type="button" class="btn btn-outline" data-label="no">No<kbd class="kbd">N</kbd></button>
+      <button type="button" class="btn btn-outline" data-label="not clear">Cannot tell<kbd class="kbd">U</kbd></button>
+      <button type="button" class="btn btn-ghost" id="back">Back</button>
     </div>
-    <p class="soft small ask">The judge's answers are hidden until you have answered them all. Each answer is saved at once, so you can stop and come back.</p>
+    <p class="muted cap ask">The judge's answers are hidden until you have answered them all. Each answer is saved at once, so you can stop and come back.</p>
   </section>
 
   <section id="done" hidden>
-    <p class="verdict" id="verdict"></p>
-    <p class="soft small">A question that you could not decide is left out of the share.</p>
-    <ul id="each"></ul>
-    <p class="ask"><button type="button" class="main" id="stop">Done</button></p>
+    <div class="verdict"><span class="tile lg" id="mark"><svg><use id="mark-icon" href="#wait"></use></svg></span><p id="verdict"></p></div>
+    <p class="muted cap">A question that you could not decide is left out of the share.</p>
+    <ul class="card" id="each"></ul>
+    <p class="ask"><button type="button" class="btn btn-primary" id="stop">Done</button></p>
   </section>
 
 </main>
 <script nonce="{{nonce}}">
+  const dark = matchMedia("(prefers-color-scheme: dark)");
+  const theme = () => (document.documentElement.dataset.theme = dark.matches ? "dark" : "light");
+  dark.addEventListener("change", theme);
+  theme();
   const base = location.pathname.replace(/\/$/, "");
   const $ = (id) => document.getElementById(id);
   const KEYS = {y: "yes", n: "no", u: "not clear"};
@@ -90,6 +93,9 @@
     backed: "Do these changes fix what the comment says? Changes that only touch the same lines do not.",
   };
   let items = [], given = {}, at = 0, busy = false;
+  const named = decodeURIComponent(base.split("/").pop());
+  $("named").textContent = named;
+  $("named").href = `../../#/experiment/${encodeURIComponent(named)}/results`;
 
   function show(name) {
     for (const section of document.querySelectorAll("main > section")) section.hidden = section.id !== name;
@@ -122,8 +128,12 @@
     const made = $("card").appendChild(document.createElement("div"));
     made.className = "part";
     made.appendChild(document.createElement("div")).textContent = title;
-    made.firstChild.className = "title";
-    if (code) made.appendChild(document.createElement("pre")).textContent = code;
+    made.firstChild.className = "cap muted";
+    if (code) {
+      const block = made.appendChild(document.createElement("pre"));
+      block.className = "code";
+      block.textContent = code;
+    }
     if (words) {
       const text = made.appendChild(document.createElement("p"));
       text.className = "words";
@@ -174,6 +184,9 @@
     const result = await call("result");
     if (!result) { at = items.findIndex((item) => !(item.id in given)); return draw(); }
     $("progress").textContent = `${items.length} of ${items.length}`;
+    const [mark, tint] = result.share === null ? ["wait", ""] : result.checked ? ["check", "t-ok"] : ["x", "t-bad"];
+    $("mark").className = `tile lg ${tint}`;
+    $("mark-icon").setAttribute("href", `#${mark}`);
     $("verdict").textContent = result.share === null ? "Not known: there is no question that both you and the judge decided." :
       `The judge ${result.checked ? "is checked" : "is not checked"}: it agrees with you on ${Math.round(result.share)}% of the ${result.decided} questions both of you decided, ` +
       `${result.share >= result.bar ? "at or over" : "under"} the bar of ${result.bar}%.`;
@@ -183,7 +196,7 @@
       const judged = item.judge === null || item.judge === undefined ? "gone" : item.judge ? "yes" : "no";
       const differs = item.theirs !== "not clear" && judged !== "gone" && item.theirs !== judged;
       const entry = each.appendChild(document.createElement("li"));
-      line(entry, `${index + 1}. ${item.asks === "raised" ? "Raises the point?" : "Backed by the later changes?"}`, "small soft");
+      line(entry, `${index + 1}. ${item.asks === "raised" ? "Raises the point?" : "Backed by the later changes?"}`, "muted cap");
       line(entry, `You: ${item.theirs}. The judge: ${judged}${differs ? ", which differs." : "."}`, differs ? "differs" : "");
     });
     show("done");

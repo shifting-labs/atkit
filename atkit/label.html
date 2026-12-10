@@ -1,110 +1,109 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="ak">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AtKit: check the labels</title>
+<link rel="stylesheet" href="../atkit.css">
 <style nonce="{{nonce}}">
-  :root {
-    color-scheme: light dark;
-    --ink: #1d1d1b; --soft: #66665f; --line: #dcdbd4; --paper: #f8f7f3; --card: #ffffff; --accent: #275d4f; --on-accent: #ffffff; --mark: #8a4b12;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root { --ink: #eceae4; --soft: #a5a49c; --line: #3b3b37; --paper: #161614; --card: #1f1f1c; --accent: #8fcab5; --on-accent: #0f211b; --mark: #e0a96b; }
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  main { max-width: 46rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
-  header { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; margin-bottom: 1.5rem; }
-  h1 { font-size: 1.35rem; font-weight: 600; margin: 0; }
-  h2 { font-size: 1.05rem; font-weight: 600; margin: 2rem 0 0.5rem; }
-  p { margin: 0 0 0.75rem; }
-  .soft { color: var(--soft); }
-  .small { font-size: 0.875rem; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 1.1rem 1.25rem; }
-  dl { margin: 0; }
-  dt { color: var(--soft); font-size: 0.8rem; letter-spacing: 0.02em; margin-top: 0.9rem; }
-  dt:first-child { margin-top: 0; }
-  dd { margin: 0.15rem 0 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-  .names { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.875rem; }
-  .ask { margin: 1.5rem 0 0.75rem; }
-  .answers { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
-  button { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 0.55rem 0.95rem; cursor: pointer; }
-  button:hover { border-color: var(--soft); }
-  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  button[aria-pressed="true"], button.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-  button.plain { border-color: transparent; background: none; color: var(--soft); padding-inline: 0.4rem; }
-  button:disabled { opacity: 0.45; cursor: default; }
-  kbd { font: 0.75rem ui-monospace, SFMono-Regular, Menlo, monospace; opacity: 0.7; margin-left: 0.4rem; }
-  table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
-  th, td { text-align: left; padding: 0.4rem 0.6rem 0.4rem 0; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { color: var(--soft); font-weight: 500; }
-  td.count, th.count { text-align: right; font-variant-numeric: tabular-nums; }
-  .differs { color: var(--mark); }
-  .card:focus { outline: none; }
-  ul { list-style: none; margin: 0; padding: 0; }
-  li { padding: 0.6rem 0; border-bottom: 1px solid var(--line); }
-  li p { margin: 0; overflow-wrap: anywhere; }
-  .verdict { font-size: 1.2rem; margin-bottom: 0.4rem; }
-  [hidden] { display: none !important; }
+  .ak main { max-width: 760px; margin: 0 auto; padding: 32px 24px 48px; }
+  .ak main > .head { margin-bottom: 24px; }
+  .ak main > section:not(.notice) { display: flex; flex-direction: column; gap: 12px; }
+  .ak #card { padding: 16px 20px; }
+  .ak #card:focus { outline: none; }
+  .ak dl { margin: 0; }
+  .ak dt { font-size: 12px; line-height: 16px; color: var(--muted-foreground); margin-top: 14px; }
+  .ak dt:first-child { margin-top: 0; }
+  .ak dd { margin: 2px 0 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .ak .ask { margin-top: 12px; }
+  .ak .answers { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .ak h2 { margin-top: 16px; }
+  .ak .verdict { display: flex; gap: 12px; align-items: center; }
+  .ak .verdict p { font-size: 18px; line-height: 28px; font-weight: 600; }
+  .ak #each { margin: 0; padding: 0 20px; list-style: none; }
+  .ak #each li { padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .ak #each li:last-child { border-bottom: 0; }
+  .ak #each p { margin: 0; overflow-wrap: anywhere; }
+  .ak .differs { color: var(--warning-text); }
 </style>
 </head>
 <body>
+<svg class="sprite" aria-hidden="true">
+<symbol id="alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4M12 17h.01"></path></symbol>
+<symbol id="check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"></path></symbol>
+<symbol id="x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"></path></symbol>
+<symbol id="wait" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="3 3.2"></circle></symbol>
+</svg>
+<header class="bar">
+<span class="brandname">AtKit</span>
+<nav class="tabs" aria-label="Screens"><a href="./" aria-current="page">Labelling</a><a href="../">Experiments</a></nav>
+</header>
 <main>
-  <header>
+  <div class="head">
     <h1>Check the labels</h1>
-    <span class="soft small" id="progress" aria-live="polite"></span>
-  </header>
+    <span class="muted cap" id="progress" aria-live="polite"></span>
+  </div>
 
-  <section id="loading"><p class="soft">Loading the sample.</p></section>
+  <section id="loading"><p class="muted">Loading the sample.</p></section>
 
-  <section id="failed" hidden>
-    <p>The page could not reach AtKit. It may have been stopped.</p>
-    <p class="soft small" id="why"></p>
+  <section id="failed" class="notice warn" hidden>
+    <span class="tile t-wait"><svg><use href="#alert"></use></svg></span>
+    <div>
+      <p>The page could not reach AtKit. It may have been stopped.</p>
+      <p class="muted cap wrap" id="why"></p>
+    </div>
   </section>
 
-  <section id="empty" hidden><p id="none"></p></section>
+  <section id="empty" class="notice" hidden>
+    <span class="tile"><svg><use href="#wait"></use></svg></span>
+    <div><p id="none"></p></div>
+  </section>
 
   <section id="label" hidden>
-    <p class="soft">AtKit says of each piece of your agent's work whether it was kept or not, by a rule. Here is a sample of that work. Say what you think of each piece, and at the end AtKit shows how often its rule agrees with you.</p>
-    <p class="soft small" id="gone" hidden></p>
+    <p class="muted">AtKit says of each piece of your agent's work whether it was kept or not, by a rule. Here is a sample of that work. Say what you think of each piece, and at the end AtKit shows how often its rule agrees with you.</p>
+    <p class="muted cap" id="gone" hidden></p>
     <div class="card" id="card" tabindex="-1">
       <dl>
         <dt>When and where</dt><dd id="when"></dd>
-        <dt id="files-name">Files it changed</dt><dd id="files" class="names"></dd>
+        <dt id="files-name">Files it changed</dt><dd id="files" class="mono cap"></dd>
         <dt id="began-name">The task began with</dt><dd id="began"></dd>
         <dt id="asked-name">You asked</dt><dd id="asked"></dd>
         <dt id="answered-name">The agent said at the end</dt><dd id="answered"></dd>
         <dt id="next-name">You said next</dt><dd id="next"></dd>
       </dl>
     </div>
-    <p class="ask">Was this work kept? <span class="soft">Kept means what the agent left stayed as it was. Not kept means it had to be fixed, redone or thrown away.</span></p>
+    <p class="ask">Was this work kept? <span class="muted">Kept means what the agent left stayed as it was. Not kept means it had to be fixed, redone or thrown away.</span></p>
     <div class="answers">
-      <button type="button" data-label="kept">Kept<kbd>K</kbd></button>
-      <button type="button" data-label="not kept">Not kept<kbd>N</kbd></button>
-      <button type="button" data-label="not clear">Cannot tell<kbd>U</kbd></button>
-      <button type="button" class="plain" id="back">Back</button>
+      <button type="button" class="btn btn-outline" data-label="kept">Kept<kbd class="kbd">K</kbd></button>
+      <button type="button" class="btn btn-outline" data-label="not kept">Not kept<kbd class="kbd">N</kbd></button>
+      <button type="button" class="btn btn-outline" data-label="not clear">Cannot tell<kbd class="kbd">U</kbd></button>
+      <button type="button" class="btn btn-ghost" id="back">Back</button>
     </div>
-    <p class="soft small ask">AtKit's own label is hidden until you have answered them all. Each answer is saved at once, so you can stop and come back.</p>
+    <p class="muted cap ask">AtKit's own label is hidden until you have answered them all. Each answer is saved at once, so you can stop and come back.</p>
   </section>
 
   <section id="done" hidden>
-    <p class="verdict" id="verdict"></p>
+    <div class="verdict"><span class="tile lg" id="mark"><svg><use id="mark-icon" href="#wait"></use></svg></span><p id="verdict"></p></div>
     <p id="evidence"></p>
-    <p class="soft small" id="note"></p>
+    <p class="muted cap" id="note"></p>
     <h2>Every pair of labels</h2>
-    <table id="pairs"></table>
+    <div class="card"><table class="tbl" id="pairs"></table></div>
     <h2>Each result</h2>
-    <ul id="each"></ul>
-    <p class="ask"><button type="button" class="main" id="stop">Done</button></p>
+    <ul class="card" id="each"></ul>
+    <p class="ask"><button type="button" class="btn btn-primary" id="stop">Done</button></p>
   </section>
 
 </main>
 <script nonce="{{nonce}}">
+  const dark = matchMedia("(prefers-color-scheme: dark)");
+  const theme = () => (document.documentElement.dataset.theme = dark.matches ? "dark" : "light");
+  dark.addEventListener("change", theme);
+  theme();
   const base = location.pathname.replace(/\/$/, "");
   const $ = (id) => document.getElementById(id);
   const LABELS = ["kept", "not kept", "not clear"];
   const KEYS = {k: "kept", n: "not kept", u: "not clear"};
+  const MARKS = {"match": ["check", "t-ok"], "do not match": ["x", "t-bad"], "not clear": ["wait", "t-wait"], "not known": ["wait", ""]};
   const VERDICTS = {
     "match": "AtKit's labels match yours.",
     "do not match": "AtKit's labels do not match yours.",
@@ -174,7 +173,7 @@
     cells.forEach((cell, index) => {
       const made = line.appendChild(document.createElement(head ? "th" : "td"));
       made.textContent = cell;
-      if (index > 0) made.className = "count";
+      if (index > 0) made.className = "r num";
     });
   }
 
@@ -189,6 +188,8 @@
     if (!result) { at = items.findIndex((item) => !(item.key in given)); return draw(); }
     $("progress").textContent = `${items.length} of ${items.length}`;
     $("verdict").textContent = VERDICTS[result.decision];
+    $("mark").className = `tile lg ${MARKS[result.decision][1]}`;
+    $("mark-icon").setAttribute("href", `#${MARKS[result.decision][0]}`);
     const whole = (value) => Math.round(value);
     const range = result.low === null ? "too few for a range" : `${whole(result.low)} to ${whole(result.high)}`;
     $("evidence").textContent = result.share === null ? "" :
@@ -208,9 +209,9 @@
     for (const item of result.items) {
       const differs = item.mine !== item.theirs && item.mine !== "not clear" && item.theirs !== "not clear";
       const entry = each.appendChild(document.createElement("li"));
-      line(entry, `${item.when}: ${item.files.join(", ")}${item.more ? ` and ${item.more} more` : ""}`, "names");
+      line(entry, `${item.when}: ${item.files.join(", ")}${item.more ? ` and ${item.more} more` : ""}`, "mono cap");
       line(entry, `You: ${item.theirs}. AtKit: ${item.mine}${differs ? ", which differs." : "."}`, differs ? "differs" : "");
-      line(entry, `AtKit's signs: check ${item.signals.check}, tests ${item.signals.tests}, ${item.signals.again}, ${item.signals.merged}${item.signals.said ? `, your next words: ${item.signals.said}` : ""}.`, "soft small");
+      line(entry, `AtKit's signs: check ${item.signals.check}, tests ${item.signals.tests}, ${item.signals.again}, ${item.signals.merged}${item.signals.said ? `, your next words: ${item.signals.said}` : ""}.`, "muted cap");
     }
     show("done");
   }

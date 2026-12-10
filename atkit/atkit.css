@@ -42,6 +42,9 @@
 .ak .btn-sm{height:32px;padding:0 12px;gap:6px}
 .ak .btn-icon{width:32px;height:32px;padding:0}
 .ak .btn:disabled{opacity:.5;cursor:not-allowed}
+.ak .btn-outline[aria-pressed="true"]{background:var(--primary);border-color:var(--primary);color:var(--primary-foreground)}
+.ak .kbd{display:inline-flex;align-items:center;height:20px;padding:0 5px;border:1px solid var(--border);border-radius:4px;background:var(--muted);font:500 12px/16px "Geist Mono Variable",ui-monospace,monospace;color:var(--muted-foreground)}
+.ak [aria-pressed="true"] .kbd{background:transparent;border-color:currentColor;color:inherit}
 .ak .in{height:36px;width:100%;border:1px solid var(--input);border-radius:8px;padding:0 12px;background:transparent;color:inherit;font:inherit;box-shadow:var(--shadow-xs)}
 .ak .in[aria-invalid="true"]{border-color:var(--destructive)}
 .ak select.in{appearance:none;padding-right:28px;background:no-repeat right 8px center/16px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2371717b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")}
