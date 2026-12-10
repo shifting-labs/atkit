@@ -785,7 +785,7 @@ def ready(repo, agents=(), gh="gh"):
                       "step": f"Install {agent}." if agent in AGENTS else f"AtKit runs {' and '.join(AGENTS)}.", "command": INSTALL.get(agent)})
     build, recipe = recipes.propose(root) if root else (None, None)
     items.append({"item": "Recipe proposed", "ok": bool(build), "needed": False,
-                  "step": "AtKit cannot tell how this repository is built: once the experiment is made, fill in the recipe in its experiment.json."})
+                  "step": "AtKit cannot tell how this repository is built: fill in the recipe, or copy one."})
     return {"items": items, "github": github_name, "build": build, "recipe": recipe}
 
 

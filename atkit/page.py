@@ -13,7 +13,7 @@ import time
 from urllib.parse import parse_qs
 import webbrowser
 
-from atkit import experiments, kept, labels
+from atkit import experiments, kept, labels, recipes
 from atkit.out import replace
 
 BAR = 80  # the agreement, in percent, at which AtKit's labels count as matching a person's
@@ -202,6 +202,8 @@ def made(sent):
     arguments += [f"--github={sent.get('github')}"] * bool(sent.get("github")) + ["--kind=review"] * (sent.get("kind") == "review")
     arguments += [f"--agent={experiments.slug(one['agent'])}{'=' + one['model'] if one.get('model') else ''}{'@' + one['effort'] if one.get('effort') else ''}"
                   for one in sent["setups"]]
+    if sent.get("recipe"):
+        arguments.append(f"--recipe={json.dumps(recipes.checked(sent['recipe']))}")
     experiments.start(name, "new", *arguments)
     return {"started": name}
 
@@ -241,6 +243,8 @@ def told(app, parts, sent):
     if parts == ["api", "stop"]:
         experiments.stop(sent["name"])
         return {"stopped": sent["name"]}
+    if parts == ["api", "recipe"]:
+        return {"cleared": experiments.recipe(sent["name"], sent["recipe"])}
     if parts == ["labels", "answer"]:
         check = app.labels()
         if not check:

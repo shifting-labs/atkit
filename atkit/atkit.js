@@ -282,7 +282,7 @@ const empty = () => h("div", { class: "card empty" },
 function newExperiment(main) {
   document.title = "AtKit: New experiment";
   const setups = [{ agent: "Claude Code", model: "", effort: "" }, { agent: "Codex", model: "", effort: "" }];
-  let ready = null, checking = false, making = false, asked = 0, later = 0;
+  let ready = null, checking = false, making = false, asked = 0, later = 0, edited = false, proposal = "", others = [];
 
   const field = (label, input, ...below) => h("div", { class: "field" }, h("label", { class: "lbl", for: input.id }, label), input, below);
   const text = (id, cls, placeholder, more) =>
@@ -302,7 +302,8 @@ function newExperiment(main) {
   const add = h("button", { type: "button", class: "btn btn-outline btn-sm", onclick: addSetup }, icon("plus"), "Add setup");
   const badge = h("span", { class: "badge muted", hidden: true }, "proposed");
   const summary = h("summary", {}, icon("chev", "chev muted"), h("span", { class: "lbl" }, "Recipe"), badge);
-  const recipe = h("div");
+  const form = recipeForm(() => ((edited = true), update()), (from) => ((edited = true), form.set(from.recipe), update()));
+  const recipeNote = h("p", { class: "muted" });
   const longest = h("p", { class: "big longest num" }), sum = h("p", { class: "cap muted num" });
   const readiness = h("section", { class: "card", "aria-labelledby": "ready" }), drawReady = drawer(readiness);
   const missing = h("span", { class: "cap muted" });
@@ -322,7 +323,7 @@ function newExperiment(main) {
         field("Repository folder", repo, repoHelp),
         h("div", { class: "nums" }, field("Merged since", since), field("Tasks wanted", tasks), field("Runs per task", runs), field("Minutes per run", minutes)),
         h("fieldset", { class: "setups" }, h("legend", { class: "lbl" }, "Setups"), grid, alike, h("div", {}, add)),
-        h("details", { class: "recipe" }, summary, recipe)),
+        h("details", { class: "recipe" }, summary, recipeNote, form.el)),
       h("aside", { class: "side" },
         h("section", { class: "card", "aria-labelledby": "longest" },
           h("div", { class: "title" }, icon("timer", "muted"), h("h3", { id: "longest" }, "Longest it can take")), longest, sum),
@@ -406,18 +407,21 @@ function newExperiment(main) {
     ];
   }
 
-  function drawRecipe(isFix) {
+  // The proposal fills the editor until the person changes it; then it is theirs, whatever the folder.
+  function drawRecipe() {
     const answer = ready && !ready.error ? ready : null;
     const found = answer?.items.find((one) => one.item === "Repository folder found")?.ok;
-    badge.hidden = !answer?.build;
-    if (answer?.build) summary.dataset.tip = "AtKit read the repository and proposes this. It can't be edited here.";
-    else delete summary.dataset.tip;
-    if (!found) return recipe.replaceChildren(h("p", { class: "muted" }, "AtKit proposes a recipe once it finds the repository folder."));
-    if (!answer.build) return recipe.replaceChildren(h("p", { class: "muted" }, answer.items.find((one) => !one.needed)?.step || ""));
-    const lines = [["Built with", answer.build], ["Build", answer.recipe?.prepare, true], ["Test", answer.recipe?.test, true],
-      isFix && ["Starts from", "the commit before the fix"], ["Network", "blocked inside the sandbox"]];
-    recipe.replaceChildren(h("div", { class: "kv" }, lines.filter((line) => line && line[1])
-      .map(([key, value, code]) => [h("span", { class: "muted" }, key), h(code ? "pre" : "span", { class: code ? "code" : "wrap" }, value)])));
+    badge.hidden = !answer?.build && !edited;
+    badge.textContent = edited ? "changed" : "proposed";
+    form.el.hidden = !found && !edited;
+    recipeNote.textContent = !found && !edited ? "AtKit proposes a recipe once it finds the repository folder."
+      : !edited && !answer?.build ? answer?.items.find((one) => !one.needed)?.step || ""
+      : `How each task is built and tested.${edited ? "" : ` AtKit read the repository and proposes this for ${answer.build}.`} Change any part of it.`;
+    if (found && !edited && JSON.stringify(answer.recipe) !== proposal) {
+      proposal = JSON.stringify(answer.recipe);
+      form.set(answer.recipe);
+    }
+    form.copies(others.filter((one) => one.github === answer?.github && one.recipe?.test));
   }
 
   function update() {
@@ -456,7 +460,7 @@ function newExperiment(main) {
     const wrong = !NAME.test(name.value) + !(t && r && m) + !since.value + twins;
     missing.textContent = checking || !ready ? "Checking…" : lacking + wrong ? `${plural(lacking + wrong, "item")} missing` : "";
     create.disabled = making || !ready || Boolean(ready.error) || lacking + wrong > 0;
-    drawRecipe(fix.checked);
+    drawRecipe();
   }
 
   async function make() {
@@ -472,6 +476,13 @@ function newExperiment(main) {
       update();
       drawStatus(JSON.stringify([words, lines]), () => problem(words, lines));
     };
+    if (edited) {
+      try {
+        sent.recipe = form.get();
+      } catch (error) {
+        return failed(error.message);
+      }
+    }
     making = true;
     update();
     going();
@@ -495,7 +506,12 @@ function newExperiment(main) {
     removeEventListener("focus", check);
     clearTimeout(later);
   });
-  live(3000, async () => machine((await api("api/experiments")).busy), () => {});
+  live(3000, async () => {
+    const all = await api("api/experiments");
+    machine(all.busy);
+    others = all.experiments;
+    drawRecipe();
+  }, () => {});
   drawSetups();
   drawReady("", () => readyParts(null));
   update();
@@ -510,6 +526,64 @@ function item(one, label) {
       h("span", {}, label, one.ok && one.version && h("span", { class: "muted" }, ` · ${one.version}`)),
       !one.ok && h("span", { class: "cap muted" }, one.step),
       command && h("div", { class: "cmd" }, command, copy(command))));
+}
+
+// A recipe as a form: one field per part, the blanks each fills in explained beside it, and Copy from another
+// experiment's recipe. Settings are one NAME=value per line.
+function recipeForm(edit, copied) {
+  const area = (id, rows) => h("textarea", { id, class: "in mono", rows, spellcheck: "false", autocomplete: "off", oninput: edit });
+  const line = (id) => h("input", { id, class: "in mono", spellcheck: "false", autocomplete: "off", oninput: edit });
+  const parts = {
+    prepare: area("r-prepare", 2), test: area("r-test", 3), reports: line("r-reports"), env: area("r-env", 3), build_file: line("r-build"),
+    name: h("select", { id: "r-name", class: "in", onchange: edit }, h("option", { value: "class" }, "Class"), h("option", { value: "path" }, "Path")),
+    sep: line("r-sep"),
+  };
+  const field = (label, input, help) => h("div", { class: "field" }, h("label", { class: "lbl", for: input.id }, label), input, h("p", { class: "help wrap" }, help));
+  let others = [], seen = "";
+  const pick = h("select", { id: "r-copy", class: "in", onchange: () => {
+    const from = others.find((one) => one.name === pick.value);
+    pick.value = "";
+    if (from) copied(from);
+  } });
+  const copyRow = h("div", { class: "field", hidden: true }, h("label", { class: "lbl", for: "r-copy" }, "Copy from"), pick,
+    h("p", { class: "help" }, "The recipe of another experiment on the same GitHub repository."));
+  const el = h("div", { class: "rform" }, copyRow,
+    field("Prepare", parts.prepare, "Builds the modules a task changes, {modules}, once at its start, with the network."),
+    field("Test", parts.test, "Runs the named tests, {tests}, of one module, {module}, with no network."),
+    field("Test reports", parts.reports, "Where the tests leave JUnit XML reports, from the repository's root. {module} is the module's folder."),
+    field("Settings", parts.env, "One NAME=value per line, for the agent's builds and the tests. $HOME and other settings come from this machine."),
+    h("details", { class: "rmore" }, h("summary", {}, icon("chev", "chev muted"), "More"),
+      field("Build file", parts.build_file, "The file that marks a module's folder, such as pom.xml."),
+      field("Tests named by", parts.name, "Their class, such as FooTest, or their path from the module's folder."),
+      field("Separator", parts.sep, "What joins the test names, and the modules, spaces included.")),
+    h("p", { class: "help wrap" }, "{workspace} is the task's own copy of the repository, where every command starts."));
+  return {
+    el,
+    set(recipe) {
+      for (const key of ["prepare", "test", "reports", "build_file", "name", "sep"]) parts[key].value = recipe?.[key] ?? "";
+      parts.name.value ||= "path";
+      parts.env.value = Object.entries(recipe?.env || {}).map(([key, value]) => `${key}=${value}`).join("\n");
+    },
+    get() {
+      const env = {};
+      for (const raw of parts.env.value.split("\n")) {
+        const text = raw.trim(), at = text.indexOf("=");
+        if (!text) continue;
+        if (at < 1) throw new Error(`Write each setting as NAME=value, unlike "${text}".`);
+        env[text.slice(0, at).trim()] = text.slice(at + 1);
+      }
+      const recipe = { env, name: parts.name.value, sep: parts.sep.value };
+      for (const key of ["prepare", "test", "reports", "build_file"]) recipe[key] = parts[key].value.trim();
+      return recipe;
+    },
+    copies(list) {
+      const key = JSON.stringify(list.map((one) => one.name));
+      if (key === seen) return;
+      [seen, others] = [key, list];
+      copyRow.hidden = !list.length;
+      pick.replaceChildren(h("option", { value: "" }, "Pick an experiment"), ...list.map((one) => h("option", { value: one.name }, one.name)));
+    },
+  };
 }
 
 function copy(pre) {
@@ -710,9 +784,17 @@ function experiment(main, name, view) {
   // 3 · Tasks: what checking kept and left out, newest first.
   function tasksView() {
     const [sum, reasons, list, foot] = [h("div"), h("div"), h("div"), h("div", { class: "notes" })];
-    body.replaceChildren(sum, reasons, list, foot);
+    const box = h("details", { class: "card rbox", open: !one.recipe?.test }), drawBox = drawer(box);
+    body.replaceChildren(sum, reasons, list, foot, box);
     const [drawSum, drawReasons, drawList, drawFoot] = [sum, reasons, list, foot].map(drawer);
+    let others = [];
+    api("api/experiments").then((all) => {
+      others = all.experiments.filter((each) => each.name !== name && each.github === one.github && each.recipe?.test);
+      render();
+    }, () => {});
     return () => {
+      const working = one.runner?.running || ["checking", "running", "waiting", "rescoring"].includes(one.state);
+      drawBox(JSON.stringify([one.recipe, one.done > 0, working, others.map((each) => each.name)]), () => recipeBox(one.done > 0, working, others));
       const by = (check) => one.tasks.filter((each) => each.check === check).length;
       const [kept, out, checking, waiting] = ["kept", "left_out", "checking", "waiting"].map(by);
       const cnt = (n, id, cls, words, key) => n > 0 && h("span", { class: "cnt", tip: words, "data-key": key }, tile(id, cls), count(n));
@@ -766,6 +848,35 @@ function experiment(main, name, view) {
     }
   }
 
+  // The recipe, changed here until a run is saved. A change clears the checks the old one made.
+  function recipeBox(locked, working, others) {
+    const form = recipeForm(() => {}, (from) => form.set(from.recipe));
+    const said = h("p", { class: "help wrap", role: "status" }, ui.recipeSaid || "");
+    const save = h("button", { type: "button", class: "btn btn-primary btn-sm", onclick: keep }, "Save recipe");
+    form.set(one.recipe);
+    form.copies(locked ? [] : others);
+    async function keep() {
+      said.classList.remove("bad");
+      save.disabled = true;
+      try {
+        const { cleared } = await api("api/recipe", { name, recipe: form.get() });
+        said.textContent = ui.recipeSaid = cleared ? `Saved. ${plural(cleared, "check")} cleared: Check tasks checks them again with this recipe.` : "Saved.";
+        poll.now();
+      } catch (error) {
+        said.textContent = error.message;
+        said.classList.add("bad");
+      }
+      save.disabled = false;
+    }
+    return [
+      h("summary", {}, icon("chev", "chev muted"), h("h3", { class: "grow" }, "Recipe"), locked && h("span", { class: "badge" }, "Locked")),
+      h("div", { class: "rbody" },
+        h("p", { class: "muted wrap" }, locked ? "A run is saved, so the recipe stays as it is: runs built and scored with two recipes can't be compared."
+          : working ? "The recipe can be changed once the work stops." : "How each task is built and tested. Saving a change clears the tasks' checks."),
+        h("fieldset", { class: "bare", disabled: locked || working }, form.el),
+        !locked && h("div", { class: "rsave" }, save, said))];
+  }
+
   function taskRow(each) {
     const [id, cls, word] = CHECKS[each.check] || CHECKS.waiting;
     const doing = each.check === "checking" && one.now?.task === each.id ? DOING[one.now.what] : null;
@@ -777,7 +888,8 @@ function experiment(main, name, view) {
         icon("file"), each.files.length) : h("span"),
       each.tests.length ? h("span", { class: "cnt muted", tip: some(each.tests, "deciding test", "deciding tests"), "data-key": `tests ${each.id}` },
         icon("flask"), each.tests.length) : h("span"),
-      h("div", { class: "wrap" }, h("b", {}, word), (each.why || doing) && h("div", { class: "cap muted" }, each.why ? sentence(each.why) : doing)));
+      h("div", { class: "wrap" }, h("b", {}, word), (each.why || doing) && h("div", { class: "cap muted" }, each.why ? sentence(each.why) : doing,
+        /\bbuild\b/.test(each.why || "") && [" · ", h("a", { href: `#/experiment/${name}/task/${encodeURIComponent(each.id)}`, "data-key": `log ${each.id}` }, "See its log")])));
   }
 
   function taskLink(each) {
@@ -1257,7 +1369,7 @@ function taskDetail(main, name, id) {
         all.disabled = false;
       }
     };
-    return h("details", { class: "card log" },
+    return h("details", { class: "card log", open: Boolean(detail.check?.left_out) },
       h("summary", {}, icon("chev", "chev muted"), icon("term", "muted"), h("h3", { class: "grow" }, "Log"), h("span", { class: "cap muted num" }, plural(detail.log_lines, "line"))),
       above, lines, h("div", { class: "pad" }, all));
   }

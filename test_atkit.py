@@ -2438,6 +2438,16 @@ class TestPage(unittest.TestCase):
                 self.assertEqual(self.ask(httpd, "api/new", sent, address=httpd.url)[:2], (200, '{"started": "demo"}'))
             self.assertEqual(started.call_args.args, ("demo", "new", f"--repo={sent['repo']}", "--since=2026-11-30", "--limit=30", "--runs=1", "--tasks=1",
                                                        "--agent=claude-code@high", "--agent=codex=model-b"))
+            # A recipe the person changed goes with it, with its own fields only, and a wrong one is said before anything starts.
+            recipe = {"prepare": "make", "test": "make test {tests}", "reports": "out/*.xml", "build_file": "Makefile", "name": "path", "sep": " ", "env": {}}
+            with mock.patch.object(experiments, "start") as started:
+                self.assertEqual(self.ask(httpd, "api/new", {**sent, "recipe": {**recipe, "more": 1}}, address=httpd.url)[0], 200)
+                self.assertEqual(self.ask(httpd, "api/new", {**sent, "recipe": {**recipe, "reports": ""}}, address=httpd.url)[:2],
+                                 (400, '{"error": "the recipe does not say how to run tests yet: fill in its test and reports"}'))
+            self.assertEqual((started.call_count, started.call_args.args[-1]), (1, f"--recipe={json.dumps(recipe)}"))
+            with mock.patch.object(experiments, "recipe", return_value=2) as changed:
+                self.assertEqual(self.ask(httpd, "api/recipe", {"name": "demo", "recipe": recipe}, address=httpd.url)[:2], (200, '{"cleared": 2}'))
+            self.assertEqual(changed.call_args.args, ("demo", recipe))
         # The labels are read the first time they are asked for, in a thread of their own.
         for _ in range(100):
             shown = json.loads(self.ask(httpd, "items")[1])
