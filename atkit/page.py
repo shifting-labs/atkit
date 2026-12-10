@@ -218,7 +218,7 @@ def answer(app, parts, query):
     if parts == ["api", "results"]:
         return experiments.results(one)
     if parts == ["api", "detail"]:
-        return experiments.detail(one, query.get("task", [""])[0], None if query.get("all") else 40)
+        return experiments.detail(one, query.get("task", [""])[0], experiments.LONG if query.get("all") else 40)
     if parts == ["api", "ready"]:
         return experiments.ready(query.get("repo", [""])[0], [{"agent": agent} for agent in query.get("agent", [])])
     if parts == ["labels", "items"]:

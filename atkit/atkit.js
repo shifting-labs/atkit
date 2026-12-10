@@ -184,7 +184,8 @@ function live(every, ask, fail) {
 
 const routes = [
   [/^#\/new$/, newExperiment],
-  [/^#\/experiment\/([A-Za-z0-9._-]+)(?:\/(tasks|running|results)|\/task\/([^/]+))?$/, experiment],
+  [/^#\/experiment\/([A-Za-z0-9._-]+)\/task\/([^/]+)$/, taskDetail],
+  [/^#\/experiment\/([A-Za-z0-9._-]+)(?:\/(tasks|running|results))?$/, experiment],
   [/^/, experiments],
 ];
 
@@ -588,24 +589,18 @@ function runTile(run) {
   return el;
 }
 
-function experiment(main, name, view, task) {
-  if (task) {
-    view = "task";
-    try {
-      task = decodeURIComponent(task);
-    } catch {} // a hand-typed address that is not valid percent-encoding names no task
-  }
+function experiment(main, name, view) {
   const ui = { confirm: false, posting: false, error: "", failed: "", reason: "", more: false, shown: 20, filter: "all", find: "" };
-  const kind = h("span"), github = h("p", { class: "mono cap muted crumb wrap" });
+  const kind = h("span"), meta = h("div", { class: "cnts cap muted crumb" });
   const acts = h("div", { class: "acts" }), steps = h("nav", { class: "tabs steps", "aria-label": "Steps" });
   const notes = h("div", { class: "notes" }), body = h("div", { class: "view" });
-  const [drawKind, drawActs, drawSteps, drawNotes] = [kind, acts, steps, notes].map(drawer);
+  const [drawKind, drawMeta, drawActs, drawSteps, drawNotes] = [kind, meta, acts, steps, notes].map(drawer);
   main.append(h("div", { class: "page tight exp" },
     h("div", { class: "top" },
-      h("div", {}, h("a", { class: "cap muted", href: "#/" }, "Experiments"), h("div", { class: "titled" }, kind, h("h1", { class: "wrap", tabindex: "-1" }, name)), github),
+      h("div", {}, h("a", { class: "cap muted", href: "#/" }, "Experiments"), h("div", { class: "titled" }, kind, h("h1", { class: "wrap", tabindex: "-1" }, name)), meta),
       acts),
     steps, notes, body));
-  let one = cache.get(name), shown = null, drawView = null;
+  let one = cache.get(name), shown = null, drawView = null, results = null;
   const poll = live(3000, async () => {
     one = await api(`api/experiment?${new URLSearchParams({ name })}`);
     cache.set(name, one);
@@ -624,22 +619,30 @@ function experiment(main, name, view, task) {
     const pick = view || (one.done === 0 && !["running", "waiting"].includes(one.state) ? "tasks" : "running");
     const [id, words] = KINDS[one.kind] || KINDS.fix;
     drawKind(one.kind, () => tile(id, "lg", { tip: words, "data-key": "kind" }));
-    github.textContent = one.github;
-    drawActs(JSON.stringify([one.state, one.kept >= one.wanted, one.runner?.running, ui.confirm]), actions);
-    drawSteps(pick, () => [["tasks", "Tasks"], ["running", "Running"], ["results", "Results"]].map(([to, label]) =>
+    const judges = [...new Set((results?.agents || []).flatMap((row) => row.judges || []))];
+    const [stateIcon, stateTint, stateWord] = STATES[one.state] || STATES.draft;
+    drawMeta(JSON.stringify([one.github, pick === "results" && [one.state, one.setups.length, one.versions, judges]]), () => [
+      h("span", { class: "mono wrap" }, one.github),
+      pick === "results" && [
+        h("span", { class: "st" }, tile(stateIcon, `sm ${stateTint}`), stateWord),
+        h("span", { class: "num" }, `${plural(one.wanted, "task")} × ${plural(one.setups.length, "setup")} × ${plural(one.runs, "run")}`),
+        one.versions.length > 0 && h("span", {}, `AtKit ${and(one.versions)}`),
+        judges.length > 0 && h("span", {}, `${judges.length > 1 ? "Judges" : "Judge"}: ${and(judges)}`)]]);
+    drawActs(JSON.stringify([one.state, one.kept >= one.wanted, one.runner?.running, ui.confirm, pick === "results"]), () => actions(pick));
+    drawSteps(pick, () => [one.kind === "fix" && ["tasks", "Tasks"], ["running", "Running"], ["results", "Results"]].filter(Boolean).map(([to, label]) =>
       h("a", { href: `#/experiment/${name}/${to}`, "aria-current": to === pick ? "page" : null, "data-key": to }, label)));
-    const note = notice();
+    const note = notice(pick);
     drawNotes(JSON.stringify([ui.error, ui.failed, note?.key]), () => [ui.error && problem(ui.error), ui.failed && problem(ui.failed), note?.make()]);
     if (pick !== shown) {
       shown = pick;
-      drawView = { tasks: tasksView, running: runningView }[pick]?.() || placeholder(pick);
+      drawView = { tasks: tasksView, running: runningView, results: resultsView }[pick]();
     }
     drawView();
   }
 
-  function actions() {
+  function actions(pick) {
     const working = one.runner?.running || ["checking", "running", "waiting", "rescoring"].includes(one.state);
-    const results = (cls, label) => h("a", { class: `btn ${cls}`, href: `#/experiment/${name}/results`, "data-key": "results" }, label);
+    const link = (cls, label) => h("a", { class: `btn ${cls}`, href: `#/experiment/${name}/results`, "data-key": "results" }, label);
     const start = (action, cls, id, label, off) =>
       h("button", { type: "button", class: `btn ${cls}`, disabled: off, "data-key": action, onclick: () => post("start", { name, action }) }, icon(id), label);
     if (working) {
@@ -653,8 +656,8 @@ function experiment(main, name, view, task) {
           h("button", { type: "button", class: "btn btn-ghost btn-sm", "data-key": "keep", onclick: () => ask(false) }, checking ? "Keep checking" : "Keep running"),
           h("button", { type: "button", class: "btn btn-outline btn-sm danger", "data-key": "yes", onclick: () => post("stop", { name }) }, "Yes, stop")))];
     }
-    if (one.state === "stopped") return [results("btn-outline", "Results so far"), start("run", "btn-primary", "play", "Continue")];
-    if (one.state === "finished") return results("btn-primary", "Results");
+    if (one.state === "stopped") return [pick !== "results" && link("btn-outline", "Results so far"), start("run", "btn-primary", "play", "Continue")];
+    if (one.state === "finished") return pick !== "results" && link("btn-primary", "Results");
     const run = start("run", one.state === "draft" ? "btn-outline" : "btn-primary", "play", "Run all", one.kept < one.wanted);
     return one.state === "draft" && one.kind === "fix" ? [start("check", "btn-primary", "checking", "Check tasks"), run] : run;
   }
@@ -681,7 +684,7 @@ function experiment(main, name, view, task) {
   }
 
   // At most one notice about the experiment itself: its work ended badly, it waits for the machine, or it stopped.
-  function notice() {
+  function notice(pick) {
     const runner = one.runner;
     if (runner && !runner.running && runner.code != null && runner.code !== 0 && runner.code !== 143) {
       const words = `${WORK[runner.action] || "Its work"} ended with an error.`;
@@ -693,7 +696,7 @@ function experiment(main, name, view, task) {
         h("div", {}, h("b", {}, "Waiting for the machine"), h("span", { class: "muted" }, "Another program is using most of the processor. The next run starts when it is free.")),
         since && h("span", { class: "cap muted num", tip: `Waiting since ${clock(since)}`, "data-key": "since" }, `${minutes(since)} min`)) };
     }
-    if (one.state === "stopped") {
+    if (one.state === "stopped" && pick !== "results") { // results say "partial" themselves
       return { key: `stopped ${one.done} ${runner?.ended}`, make: () => h("div", { class: "notice" }, tile("pause"),
         h("div", {}, h("b", {}, `Stopped at ${count(one.done)} of ${plural(one.planned, "run")}`),
           h("span", { class: "muted" }, `Finished runs are kept. Continue does the other ${count(one.planned - one.done)}.`)),
@@ -780,6 +783,64 @@ function experiment(main, name, view, task) {
       h("span", { class: "muted num" }, `#${each.pull}`), ` ${each.title}`);
   }
 
+  // The runs of the first `wanted` kept tasks: a cell per setup, a tile per run, and their counts.
+  function model() {
+    const going = one.runner?.running || ["running", "waiting", "rescoring", "checking"].includes(one.state);
+    const at = one.now && ["running", "reviewing"].includes(one.now.what) ? one.now : null;
+    const rows = one.tasks.filter((each) => each.check === "kept").slice(0, one.wanted).map((each) => ({
+      task: each,
+      cells: one.setups.map((setup) => Array.from({ length: one.runs }, (_, i) => {
+        const run = i + 1;
+        return (each.runs[setup.name] || []).find((saved) => saved.run === run)
+          || { run, outcome: at && at.task === each.id && at.setup === setup.name && at.run === run ? "running" : going ? "waiting" : "undone" };
+      })),
+    }));
+    const total = {}, per = one.setups.map(() => ({})), lumped = one.setups.map(() => ({}));
+    rows.forEach((row) => row.cells.forEach((cell, s) => cell.forEach((run) => {
+      total[run.outcome] = (total[run.outcome] || 0) + 1;
+      if (SAVED.includes(run.outcome)) {
+        per[s][run.outcome] = (per[s][run.outcome] || 0) + 1;
+        const side = ["solved", "reviewed"].includes(run.outcome) ? run.outcome : "failed";
+        lumped[s][side] = (lumped[s][side] || 0) + 1;
+      }
+    })));
+    return { going, rows, total, per, lumped };
+  }
+
+  // A grid of task rows, opened 20 at a time.
+  function runGrid(host) {
+    const draw = drawer(host);
+    return (matched, { total, per, lumped }) => {
+      const n = one.setups.length, visible = matched.slice(0, ui.shown);
+      draw(JSON.stringify([visible.map((row) => [row.task.id, row.cells]), matched.length, n]), () => {
+        const section = h("section", { class: "card", "aria-label": "Runs by task and setup" },
+          h("div", { class: "g head" }, h("div", {}, h("h3", {}, "Tasks"), h("div", { class: "cnts cap" }, counts(total, "total"))),
+            one.setups.map((setup, s) => h("div", { class: "wrap" },
+              n > 3 ? h("span", { class: "letter", tip: [named(setup), `${letter(s)}: ${named(setup)}`], "data-key": `head ${s}` }, letter(s))
+                : h("div", { class: "cap clamp", tip: named(setup), "data-key": `head ${s}` }, named(setup)),
+              h("div", { class: "cnts cap" }, counts(n > 4 ? lumped[s] : per[s], `head ${s}`))))),
+          visible.map((row) => h("div", { class: "g" }, taskLink(row.task),
+            row.cells.map((cell, s) => h("div", { class: "cell" }, h("span", { class: "letter sm", "aria-hidden": "true" }, letter(s)),
+              h("div", { class: "runs", role: "group", "aria-label": named(one.setups[s]) }, cell.map(runTile)))))),
+          !visible.length && h("p", { class: "more muted" }, "No task matches."),
+          matched.length > visible.length && h("div", { class: "more" },
+            h("button", { type: "button", class: "btn btn-ghost btn-sm", "data-key": "more", onclick: () => more(visible.length) },
+              icon("chev", "chev"), `Show ${count(matched.length - visible.length)} more tasks`),
+            h("span", { class: "cap muted" }, "Opens 20 at a time.")));
+        section.style.setProperty("--n", n);
+        section.style.setProperty("--w", n > 4 ? "92px" : "150px");
+        section.style.setProperty("--m", Math.min(n, 4));
+        return section;
+      });
+    };
+
+    function more(from) {
+      ui.shown += 20;
+      render();
+      host.querySelectorAll(".g:not(.head) > a")[from]?.focus();
+    }
+  }
+
   // 4 · Running: a row per kept task, a column per setup, a tile per run.
   function runningView() {
     const [stats, key, grid, foot] = [h("div"), h("div"), h("div"), h("div")];
@@ -788,29 +849,10 @@ function experiment(main, name, view, task) {
       oninput: () => ((ui.find = find.value.trim().toLowerCase()), (ui.shown = 20), render()) });
     const filters = h("div", { class: "filters" }, filter, h("div", { class: "find" }, icon("search", "muted"), find));
     body.replaceChildren(stats, key, filters, grid, foot);
-    const [drawStats, drawKey, drawGrid, drawFoot] = [stats, key, grid, foot].map(drawer);
+    const [drawStats, drawKey, drawFoot] = [stats, key, foot].map(drawer), drawGrid = runGrid(grid);
     let options = "";
     return () => {
-      const going = one.runner?.running || ["running", "waiting", "rescoring", "checking"].includes(one.state);
-      const at = one.now && ["running", "reviewing"].includes(one.now.what) ? one.now : null;
-      const rows = one.tasks.filter((each) => each.check === "kept").slice(0, one.wanted).map((each) => ({
-        task: each,
-        cells: one.setups.map((setup) => Array.from({ length: one.runs }, (_, i) => {
-          const run = i + 1;
-          return (each.runs[setup.name] || []).find((saved) => saved.run === run)
-            || { run, outcome: at && at.task === each.id && at.setup === setup.name && at.run === run ? "running" : going ? "waiting" : "undone" };
-        })),
-      }));
-      const n = one.setups.length, lump = n > 4;
-      const total = {}, per = one.setups.map(() => ({})), lumped = one.setups.map(() => ({}));
-      rows.forEach((row) => row.cells.forEach((cell, s) => cell.forEach((run) => {
-        total[run.outcome] = (total[run.outcome] || 0) + 1;
-        if (SAVED.includes(run.outcome)) {
-          per[s][run.outcome] = (per[s][run.outcome] || 0) + 1;
-          const side = ["solved", "reviewed"].includes(run.outcome) ? run.outcome : "failed";
-          lumped[s][side] = (lumped[s][side] || 0) + 1;
-        }
-      })));
+      const m = model(), { going, rows, total, per } = m, n = one.setups.length;
 
       drawStats(JSON.stringify([one.state, one.runner?.running && minutes(one.runner.started), one.seconds, one.tokens, one.done, one.planned, one.redone, one.versions, one.judge]), () => {
         const live = one.runner?.running;
@@ -843,46 +885,387 @@ function experiment(main, name, view, task) {
       filter.value = ui.filter;
       filters.hidden = rows.length <= 20;
 
-      const matched = rows.filter((row) => (ui.filter === "all" || row.cells.some((cell) => cell.some((run) => run.outcome === ui.filter)))
-        && (!ui.find || `#${row.task.pull} ${row.task.title}`.toLowerCase().includes(ui.find)));
-      const visible = matched.slice(0, ui.shown);
-      drawGrid(JSON.stringify([visible.map((row) => [row.task.id, row.cells]), matched.length, n]), () => {
-        const section = h("section", { class: "card", "aria-label": "Runs by task and setup" },
-          h("div", { class: "g head" }, h("div", {}, h("h3", {}, "Tasks"), h("div", { class: "cnts cap" }, counts(total, "total"))),
-            one.setups.map((setup, s) => h("div", { class: "wrap" },
-              n > 3 ? h("span", { class: "letter", tip: [named(setup), `${letter(s)}: ${named(setup)}`], "data-key": `head ${s}` }, letter(s))
-                : h("div", { class: "cap clamp", tip: named(setup), "data-key": `head ${s}` }, named(setup)),
-              h("div", { class: "cnts cap" }, counts(lump ? lumped[s] : per[s], `head ${s}`))))),
-          visible.map((row) => h("div", { class: "g" }, taskLink(row.task),
-            row.cells.map((cell, s) => h("div", { class: "cell" }, h("span", { class: "letter sm", "aria-hidden": "true" }, letter(s)),
-              h("div", { class: "runs", role: "group", "aria-label": named(one.setups[s]) }, cell.map(runTile)))))),
-          !visible.length && h("p", { class: "more muted" }, "No task matches."),
-          matched.length > visible.length && h("div", { class: "more" },
-            h("button", { type: "button", class: "btn btn-ghost btn-sm", "data-key": "more", onclick: () => more(visible.length) },
-              icon("chev", "chev"), `Show ${count(matched.length - visible.length)} more tasks`),
-            h("span", { class: "cap muted" }, "Opens 20 at a time.")));
-        section.style.setProperty("--n", n);
-        section.style.setProperty("--w", n > 4 ? "92px" : "150px");
-        section.style.setProperty("--m", Math.min(n, 4));
-        return section;
-      });
+      drawGrid(rows.filter((row) => (ui.filter === "all" || row.cells.some((cell) => cell.some((run) => run.outcome === ui.filter)))
+        && (!ui.find || `#${row.task.pull} ${row.task.title}`.toLowerCase().includes(ui.find))), m);
       drawFoot(going, () => going && h("p", { class: "cap muted" }, "You can close this page. AtKit keeps running and this page catches up when you come back."));
     };
+  }
 
-    function more(from) {
-      ui.shown += 20;
-      render();
-      grid.querySelectorAll(".g:not(.head) > a")[from]?.focus();
+  // 5 · Results: asked for again only when the runs behind them change.
+  function resultsView() {
+    const [top, heading, grid] = [h("div", { class: "view" }), h("h2", { hidden: true }, "Tasks"), h("div")];
+    body.replaceChildren(top, h("section", { class: "sec" }, heading, grid));
+    const drawTop = drawer(top), drawGrid = runGrid(grid);
+    let asked = "";
+    return () => {
+      const key = JSON.stringify([one.state, one.done, one.versions]);
+      if (key !== asked) {
+        asked = key;
+        api(`api/results?${new URLSearchParams({ name })}`)
+          .then((answer) => (results = answer), (error) => (results = { error: error.message }))
+          .then(() => asked === key && body.isConnected && render());
+      }
+      if (!results) return drawTop("", () => h("p", { class: "muted" }, "Reading the results…"));
+      if (results.error) return drawTop(results.error, () => problem(results.error));
+      drawTop(JSON.stringify([results, one.state, one.setups]), () => results.kind === "review" ? review() : fix());
+      heading.hidden = results.kind === "review" || !results.agents.some((row) => row.runs);
+      if (!heading.hidden) {
+        const m = model();
+        drawGrid(m.rows, m);
+      }
+    };
+  }
+
+  function versionsNotice() {
+    if (results.scored_by.length < 2) return null;
+    return h("div", { class: "notice warn" }, tile("alert", "t-wait"),
+      h("div", {}, h("b", {}, `Scored by ${results.scored_by.length} AtKit versions`),
+        h("span", { class: "muted" }, "Runs scored by different versions can't be compared. Rescore scores the saved runs again under the AtKit serving this page. No agent runs."),
+        h("div", { class: "cnts" }, results.scored_by.map((version) => h("span", { class: "badge num" }, version)))),
+      rescore("btn-primary"));
+  }
+
+  function rescore(cls) {
+    if (one.state === "rescoring") return h("span", { class: "st" }, tile("refresh", "t-run"), "Rescoring");
+    return h("button", { type: "button", class: `btn ${cls}`, "data-key": "rescore", onclick: () => post("start", { name, action: "rescore" }) }, icon("refresh"), "Rescore");
+  }
+
+  function partialNotice() {
+    const done = results.agents.reduce((sum, row) => sum + row.runs, 0);
+    return results.partial && done > 0 && h("div", { class: "notice" }, tile("pause"),
+      h("div", {}, h("b", {}, "Partial results"), h("span", { class: "muted" }, `From ${count(done)} of ${plural(results.planned, "run")}. They change as the rest are run.`)));
+  }
+
+  function setupCell(row, s, warning) {
+    const setup = one.setups.find((each) => each.name === row.setup);
+    return h("div", { class: "setupname" }, h("span", { class: "letter" }, letter(s)),
+      h("div", { class: "wrap" }, setup ? named(setup) : row.setup, warning && h("div", { class: "cap warnline" }, tile("alert", "sm t-time"), warning)));
+  }
+
+  function hiddenPairs() {
+    return h("section", { class: "card empty", "aria-labelledby": "gaps" }, tile("pairs", "lg"),
+      h("div", {}, h("h2", { id: "gaps" }, "Pairs are hidden"),
+        h("p", { class: "muted" }, "Setups scored by different versions would be compared unfairly. Rescore to see them.")),
+      rescore("btn-outline btn-sm"));
+  }
+
+  function fix() {
+    const rows = results.agents.map((row, s) => ({ row, s })).sort((a, b) => (b.row.solved.value ?? -1) - (a.row.solved.value ?? -1));
+    if (!results.agents.some((row) => row.runs)) return nothing("No results yet", "They show here once the first runs are saved.");
+    if (results.scored_by.length > 1) {
+      return [versionsNotice(), partialNotice(),
+        section("solved", "Solved", table(["", "220px"], ["Setup", "Solved runs"], rows.map(({ row, s }) => [
+          setupCell(row, s), h("span", { class: "line" }, h("span", { class: "fig" }, `${Math.round(row.solved.value ?? 0)}%`),
+            h("span", { class: "muted num" }, `${count(solvedRuns(row.solved))} of ${count(row.solved.out_of)}`))])),
+        h("p", { class: "cap muted" }, "Likely ranges, other outcomes, the agent's own tests and middle values come back after rescoring.")),
+        hiddenPairs()];
+    }
+    const ranAll = (row) => row.runs > 0 && row.stopped === row.runs;
+    const solvedTasks = (row) => one.tasks.filter((each) => (each.runs[row.setup] || []).some((run) => run.outcome === "solved")).length;
+    return [partialNotice(),
+      section("solved", "Solved", table(["", "300px", "96px", "96px", "200px"],
+        ["Setup", "Solved runs, likely range", ["Tasks", "Tasks solved in at least one run, of those it ran"], ["Runs alike", `Tasks whose ${plural(one.runs, "run")} all ended the same way`], "Other outcomes"],
+        rows.map(({ row, s }) => [
+          setupCell(row, s, ranAll(row) && "Every run ran out of time"),
+          shareCell(row.solved),
+          h("span", { class: "num" }, row.tasks ? `${count(solvedTasks(row))} of ${count(row.tasks)}` : "—"),
+          h("span", { class: "num" }, row.same ? `${count(row.same.tasks)} of ${count(row.same.of)}` : "—"),
+          h("div", { class: "cnts" },
+            outcome(row.not_built, "build", "t-bad", "did not build", `not_built ${s}`),
+            outcome(row.regressed, "broke", "t-bad", "broke an existing test", `broke ${s}`),
+            outcome(row.removed_tests, "removed", "t-bad", "removed tests", `removed ${s}`),
+            outcome(row.stopped, "time", "t-time", ranAll(row) ? `ran out of time. ${one.limit} minutes may be too short for this setup` : "ran out of time", `time ${s}`))]))),
+      section("gaps", "Pairs", pairs(results.gaps.map((gap) => [pairCell(gap), gap]), "solved more")),
+      h("div", { class: "halves" },
+        section("own", "The agent's own tests", table(["64px", "", "", ""],
+          ["Setup", ["Wrote new", "Runs in which the agent wrote new tests"], ["Failed before the fix", "Of those, runs whose new tests failed at the starting point"],
+            ["Passed on the real fix", "Of those, runs whose new tests passed on the real fix"]],
+          results.agents.map((row, s) => [h("span", { class: "letter" }, letter(s)), `${count(row.own_tests)} of ${count(row.runs)}`,
+            row.own_tests ? `${count(row.own_catch)} of ${count(row.own_tests)}` : "—", row.own_tests ? `${count(row.own_accept)} of ${count(row.own_tests)}` : "—"]), "num")),
+        middles("Setup", ["Minutes", "Tokens in", "Tokens out", "Turns", "Tool calls"], (row) => [row.minutes, row.input, row.output, row.turns, row.calls]))];
+  }
+
+  function review() {
+    const judge = results.judge, badge = !judge.checked && nc;
+    if (!results.agents.some((row) => row.runs)) return nothing("No results yet", "They show here once the first reviews are saved.");
+    const kinds = { typed: "Points typed one by one", batched: "Points posted in one go" };
+    return [versionsNotice(), partialNotice(), judgeCard(judge),
+      section("pts", "Points raised", table(["", "330px", "330px"],
+        ["Reviewer", [kinds.typed, "Points people typed one comment at a time"], [kinds.batched, "Points people posted together in one review"]],
+        results.agents.map((row, s) => [setupCell(row, s), shareCell(row.typed, badge, results.points > results.batched ? "No reviews yet" : "None in these tasks"),
+          shareCell(row.batched, badge, results.batched ? "No reviews yet" : "None in these tasks")]))),
+      section("cmt", "Comments", table(["", "100px", "360px", "150px"],
+        ["Reviewer", ["Comments", "All its comments"], ["Raise a point or backed by a later change", "Comments that raise a point people made, or that the author's later changes back"], "Other outcomes"],
+        results.agents.map((row, s) => [setupCell(row, s), h("span", { class: "num" }, count(row.backed.of)),
+          row.backed.of ? h("span", { class: "line" }, h("span", { class: "fig" }, `${Math.round((100 * row.backed.comments) / row.backed.of)}%`),
+            h("span", { class: "muted num" }, `${count(row.backed.comments)} of ${count(row.backed.of)}`), badge && badge()) : h("span", { class: "muted" }, "No comments"),
+          h("div", { class: "cnts" },
+            outcome(row.stopped, "time", "t-time", "ran out of time", `time ${s}`),
+            outcome(row.unread, "alert", "t-bad", "left no review to read", `unread ${s}`),
+            outcome(row.not_known, "sparkles", "t-ai", "had comments the judge could not decide on", `unknown ${s}`))]), "", ["", "r"])),
+      h("div", { class: "halves" },
+        section("rep", "Repeated runs", table(["72px", "", ""],
+          ["Reviewer", ["Tasks", "Tasks it reviewed"], ["Points every run raised or none did", "Of the points of tasks it reviewed more than once"]],
+          results.agents.map((row, s) => [h("span", { class: "letter" }, letter(s)), count(row.tasks), row.same ? [`${count(row.same.points)} of ${count(row.same.of)}`, badge && badge()] : "—"]), "num")),
+        middles("Reviewer", ["Comments", "Minutes", "Tokens in", "Tokens out"], (row) => [row.comments, row.minutes, row.input, row.output])),
+      results.scored_by.length > 1 ? hiddenPairs()
+        : section("gaps", "Pairs", pairs(results.gaps.filter((gap) => gap.points === "batched" ? results.batched : results.points > results.batched)
+          .map((gap) => [h("div", {}, pairCell(gap), h("div", { class: "cap muted" }, kinds[gap.points])), gap]), "raised more", badge, "200px")),
+      results.by_task && section("bytask", "Points by task", byTask(badge))];
+  }
+
+  function judgeCard(judge) {
+    if (judge.checked) return h("p", { class: "cap muted" }, `The judge is checked: it agreed with your labels on ${judge.share}% of the ${count(judge.decided)} answers you both decided.`);
+    const all = judge.of > 0 && judge.labelled >= judge.of;
+    const bar = h("i");
+    bar.style.width = `${judge.of ? Math.floor((100 * judge.labelled) / judge.of) : 0}%`;
+    return h("section", { class: "card judge", "aria-labelledby": "judge" }, tile("sparkles", "lg t-ai"),
+      h("div", {}, h("h3", { id: "judge" }, "Judge check"),
+        h("p", { class: "muted" }, all
+          ? `It agreed with your labels on ${judge.share ?? 0}% of the ${count(judge.decided)} answers you both decided, under the ${judge.bar}% it needs. Its numbers are not to be trusted.`
+          : "The judge matched each comment to the points people made. Label a sample of its answers to check it.")),
+      judge.of > 0 && h("div", { class: "progress" }, h("div", { class: "cap num" }, h("span", {}, `Labelled ${count(judge.labelled)} of ${count(judge.of)}`),
+        h("span", { class: "muted" }, `${Math.floor((100 * judge.labelled) / judge.of)}%`)), h("div", { class: "prog" }, bar)),
+      h("a", { class: "btn btn-outline", href: `judge/${name}/`, "data-key": "label" }, "Label its answers", icon("arrow")));
+  }
+
+  function byTask(badge) {
+    const pulls = Object.fromEntries(one.tasks.map((each) => [each.id, each.pull]));
+    return h("div", { class: "card" }, results.by_task.map((each) => {
+      const raised = each.points.filter((point) => point.raised_by.length).length;
+      return h("details", { class: "fold" },
+        h("summary", {}, icon("chev", "chev muted"), h("span", { class: "wrap grow" }, h("span", { class: "muted num" }, `#${pulls[each.task] ?? each.task}`), ` ${each.title}`),
+          h("span", { class: "cap muted num" }, `${count(raised)} of ${plural(each.points.length, "point")} raised`)),
+        h("div", { class: "points" }, each.points.map((point) => h("div", { class: "point" },
+          h("div", { class: "cnts cap" }, h("span", { class: "mono muted wrap" }, `${point.path}:${point.line}`), point.batched && h("span", { class: "badge" }, "posted in one go")),
+          h("p", { class: "wrap" }, point.words),
+          h("div", { class: "cnts cap" }, point.raised_by.length
+            ? [h("span", { class: "muted" }, "Raised by"), point.raised_by.map((setup) => h("span", { class: "letter sm" }, letterOf(setup)))]
+            : h("span", { class: "muted" }, "No reviewer raised it"), badge && badge())))));
+    }));
+  }
+
+  function middles(head, labels, values) {
+    return section("mid", "Middle values per run",
+      table(["72px", ...labels.map(() => "")], [head, ...labels], results.agents.map((row, s) => [h("span", { class: "letter" }, letter(s)),
+        ...values(row).map((value, i) => value == null ? "—" : /^Tokens/.test(labels[i]) ? compact(value) : count(Math.round(value)))]), "num", ["", ...labels.map(() => "r")]));
+  }
+
+  function pairs(list, verb, badge, first = "140px") {
+    return table([first, "250px", "", "180px"],
+      ["Pair", "Gap", h("div", { class: "scale num" }, h("span", {}, "−100"), h("span", {}, "0"), h("span", {}, "+100")), `Which ${verb}`],
+      list.map(([who, gap]) => [who,
+        gap.value == null ? h("span", { class: "muted" }, "No tasks both ran") : h("span", { class: "line" }, h("span", { class: "fig" }, `${signed(gap.value)} ${Math.abs(Math.round(gap.value)) === 1 ? "point" : "points"}`),
+          h("span", { class: "muted num" }, gap.low == null ? "no range yet" : `likely ${signed(gap.low)} to ${signed(gap.high)}`)),
+        rangeBar(gap, true),
+        gap.more ? h("span", { class: "pair" }, h("span", { class: "letter" }, letterOf(gap.more)), verb, badge && badge())
+          : h("span", { class: "muted", tip: "The likely range includes zero, so these runs can't tell the two apart.", "data-key": `clear ${gap.first} ${gap.second} ${gap.points}` }, "Not clear")]),
+      "", ["", "", "middle", ""]);
+  }
+
+  function letterOf(setup) {
+    return letter(Math.max(0, results.agents.findIndex((row) => row.setup === setup)));
+  }
+
+  function pairCell(gap) {
+    return h("span", { class: "pair" }, h("span", { class: "letter" }, letterOf(gap.first)), h("span", { class: "muted cap" }, "vs"), h("span", { class: "letter" }, letterOf(gap.second)));
+  }
+
+  function outcome(n, id, cls, words, key) {
+    return n > 0 && h("span", { class: "cnt", tip: `${plural(n, "run")} ${words}`, "data-key": key }, tile(id, `sm ${cls}`), count(n));
+  }
+
+  function shareCell(part, badge, none = "No runs yet") {
+    if (part.value == null) return h("span", { class: "muted" }, part.out_of ? "no range yet" : none);
+    return [h("div", { class: "line" }, h("span", { class: "fig" }, `${Math.round(part.value)}%`),
+      h("span", { class: "muted num" }, `${count(solvedRuns(part))} of ${count(part.out_of)} · ${part.low == null ? "no range yet" : `likely ${Math.round(part.low)}–${Math.round(part.high)}%`}`),
+      badge && badge()), rangeBar(part)];
+  }
+
+  function section(id, title, content, extra) {
+    return h("section", { class: "sec", "aria-labelledby": id }, h("h2", { id }, title), h("div", { class: "card" }, content), extra);
+  }
+}
+
+const solvedRuns = (part) => Math.round(((part.value ?? 0) * part.out_of) / 100);
+const signed = (n) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${Math.abs(Math.round(n))}`;
+const nothing = (title, words) => h("div", { class: "card empty" }, tile("flask", "lg"), h("div", {}, h("h2", {}, title), h("p", { class: "muted" }, words)));
+
+// A judge-based number carries this while the judge is not checked; its words are on hover only, as a tile's are.
+function nc() {
+  const el = h("span", { class: "nc" }, icon("sparkles"), "not checked");
+  el.dataset.tip = "From the judge, which isn't checked yet";
+  return el;
+}
+
+// A table with fixed column widths, set through the style object since the page's policy refuses them in markup.
+function table(widths, heads, rows, bodyClass = "", align = []) {
+  const cols = h("colgroup", {}, widths.map((width) => {
+    const col = h("col");
+    if (width) col.style.width = width;
+    return col;
+  }));
+  return h("table", { class: "tbl" }, cols,
+    h("thead", {}, h("tr", {}, heads.map((head, i) => {
+      const [words, why] = typeof head === "string" ? [head] : head instanceof Node ? [head] : head;
+      return h("th", { class: align[i] === "r" ? "r" : null }, why ? h("span", { tip: [why, `${words}: ${why}`] }, words) : words);
+    }))),
+    h("tbody", { class: bodyClass || null }, rows.map((cells) => h("tr", {}, cells.map((cell, i) => h("td", { class: align[i] === "r" ? "r" : align[i] === "middle" ? "middle" : null }, cell))))));
+}
+
+// A likely range on 0–100, or with `zero` on −100 to +100 points around a mark at zero.
+function rangeBar(part, zero) {
+  const at = (n) => Math.min(100, Math.max(0, zero ? (n + 100) / 2 : n));
+  const bar = h("div", { class: `rng${zero ? " zero" : ""}`, "aria-hidden": "true" });
+  if (part.low != null && part.high != null) {
+    const band = h("b");
+    band.style.left = `${at(part.low)}%`;
+    band.style.width = `${at(part.high) - at(part.low)}%`;
+    bar.append(band);
+  }
+  if (part.value != null) {
+    const mark = h("i");
+    mark.style.left = `${at(part.value)}%`;
+    bar.append(mark);
+  }
+  return bar;
+}
+
+// 5c · Task detail: its own screen, asked for once, since a saved run does not change.
+
+function taskDetail(main, name, id) {
+  try {
+    id = decodeURIComponent(id);
+  } catch {} // a hand-typed address that is not valid percent-encoding names no task
+  document.title = `AtKit: ${name}`;
+  const title = h("h1", { class: "wrap crumb", tabindex: "-1" }, "Task"), meta = h("div", { class: "cnts cap muted crumb" });
+  const body = h("div", { class: "view" });
+  main.append(h("div", { class: "page tight exp" },
+    h("div", {}, h("nav", { class: "crumbs cap muted", "aria-label": "Breadcrumb" }, h("a", { href: "#/" }, "Experiments"), h("span", {}, "/"),
+      h("a", { class: "wrap", href: `#/experiment/${name}/results` }, name), h("span", {}, "/"), h("span", {}, "Task")), title, meta),
+    body));
+  let selected = null, detail = null, one = null;
+  const query = (all) => `api/detail?${new URLSearchParams({ name, task: id, ...(all ? { all: 1 } : {}) })}`;
+  Promise.all([api(query()), cache.get(name) || api(`api/experiment?${new URLSearchParams({ name })}`)]).then(([answer, experimentNow]) => {
+    if (!main.contains(body)) return;
+    [detail, one] = [answer, experimentNow];
+    cache.set(name, one);
+    machine(one.busy);
+    draw();
+  }, (error) => main.contains(body) && swap(body, problem(error.message)));
+
+  function draw() {
+    const { task, check, runs } = detail;
+    const order = (setup) => one.setups.findIndex((each) => each.name === setup);
+    runs.sort((a, b) => order(a.setup) - order(b.setup) || a.run - b.run);
+    selected ??= runs[0] || null;
+    document.title = `AtKit: #${task.pull} ${task.title}`;
+    swap(title, h("span", { class: "muted light num" }, `#${task.pull}`), ` ${task.title}`);
+    const proves = check?.proves || [];
+    swap(meta,
+      h("span", { class: "cnt plain" }, icon("cal"), `Merged ${day(task.merged)}`),
+      h("span", { class: "cnt plain", tip: some(task.files.map((path) => path.split("/").pop()), "file changed by the real fix", "files changed by the real fix") }, icon("file"), count(task.files.length)),
+      proves.length > 0 && h("span", { class: "cnt plain", tip: some(proves, "deciding test: it fails before the fix and passes after it", "deciding tests: they fail before the fix and pass after it") },
+        icon("flask"), count(proves.length)));
+    const side = h("aside", { class: "card", "aria-label": "Runs" }), view = h("section", { "aria-labelledby": "runh" });
+    swap(body,
+      h("div", { class: "card issue" },
+        task.issues?.map((issue) => h("details", {}, h("summary", {}, icon("chev", "chev muted"), h("b", {}, `Issue #${issue.number}`), h("span", { class: "muted wrap" }, issue.title)),
+          h("p", { class: "muted body" }, issue.body || "No text."))),
+        check?.left_out && h("p", {}, h("b", {}, "Left out: "), sentence(check.left_out)),
+        proves.length > 0 && h("div", { class: "cnts" }, h("span", { class: "cap muted" }, "Deciding tests"), proves.map((test) => h("span", { class: "chip mono wrap" }, test)))),
+      runs.length ? h("div", { class: "split" }, side, view) : h("p", { class: "muted" }, "No run of this task is saved yet."),
+      detail.log_lines > 0 && log());
+    if (!runs.length) return;
+    swap(side, one.setups.map((setup, s) => {
+      const mine = runs.filter((run) => run.setup === setup.name);
+      return mine.length > 0 && h("details", { class: "setup", open: mine.includes(selected) },
+        h("summary", {}, icon("chev", "chev muted"), h("span", { class: "letter" }, letter(s)), h("span", { class: "wrap grow" }, named(setup)),
+          h("span", { class: "runs" }, mine.map(runTile))),
+        h("div", {}, mine.map((run) => h("button", { type: "button", class: "run", "aria-current": String(run === selected), onclick: (event) => pick(run, event.currentTarget) },
+          tile(...RUNS[run.outcome].slice(0, 2)),
+          h("span", {}, h("b", {}, `Run ${run.run}`), ` · ${RUNS[run.outcome][2]}`, run.score?.regressions?.[0] && h("span", { class: "test danger" }, run.score.regressions[0])),
+          h("span", { class: "cap muted num" }, run.seconds == null ? "" : `${Math.round(run.seconds / 60)} min`)))));
+    }));
+    showRun(view);
+
+    function pick(run, button) {
+      selected = run;
+      side.querySelectorAll(".run").forEach((each) => each.setAttribute("aria-current", String(each === button)));
+      showRun(view);
     }
   }
 
-  // Results and a task's own screen come in the next step.
-  function placeholder(pick) {
-    const each = pick === "task" ? one.tasks.find((candidate) => candidate.id === task) : null;
-    swap(body, each && h("h2", { class: "wrap" }, `#${each.pull} ${each.title}`),
-      h("p", { class: "muted" }, pick === "task" ? "This task's runs are not shown here yet." : "Results are not shown here yet."));
-    return () => {};
+  function showRun(view) {
+    const run = selected, score = run.score || {}, s = one.setups.findIndex((each) => each.name === run.setup);
+    const [icon_, cls, word] = RUNS[run.outcome];
+    const own = score.own?.new ? score.own : null;
+    const judged = one.judge && !one.judge.checked;
+    swap(view,
+      h("div", { class: "card runhead" },
+        h("div", { class: "titled" }, tile(icon_, `lg ${cls}`), h("div", {}, h("h2", { id: "runh" }, `Run ${run.run} · ${word}`),
+          h("div", { class: "cap muted wrap" }, `${letter(s)} · ${s < 0 ? run.setup : named(one.setups[s])}`))),
+        h("div", { class: "cnts cap num" },
+          run.seconds != null && h("span", {}, `${Math.round(run.seconds / 60)} min`),
+          run.input != null && h("span", { tip: "Tokens in · out", "data-key": "tokens" }, `${compact(run.input)} · ${compact(run.output ?? 0)}`),
+          run.slept > 0 && h("span", { class: "badge" }, "Done again after the machine slept"))),
+      "built" in score && h("div", { class: "card box" }, h("h3", {}, "Tests"),
+        !score.built && h("div", { class: "cnt plain" }, tile("build", "sm t-bad"), "Its change did not build."),
+        (score.regressions || []).map((test) => h("div", { class: "cnt plain" }, tile("broke", "sm t-bad"), h("span", { class: "test" }, test), h("span", { class: "badge" }, "existing"))),
+        score.removed > 0 && h("div", { class: "cnt plain" }, tile("removed", "sm t-bad"), `Removed ${plural(score.removed, "test")}`),
+        run.outcome === "time" && h("div", { class: "cnt plain" }, tile("time", "sm t-time"), "The time limit stopped it."),
+        score.built && score.of > 0 && h("div", { class: "cnt plain" }, tile(score.passed === score.of ? "check" : "unsolved", `sm ${score.passed === score.of ? "t-ok" : "t-bad"}`),
+          `${count(score.passed)} of ${count(score.of)} tests passed: the deciding tests and the existing ones beside them`),
+        own && h("div", { class: "cnt plain" }, tile("flask", "sm"),
+          `Wrote ${plural(own.new, "new test")}: ${count(own.fail_at_start)} failed before the fix, ${count(own.pass_at_merge)} passed on the real fix`)),
+      "points" in score && h("div", { class: "card box" }, h("h3", {}, "Review"),
+        h("div", { class: "cnts" }, h("span", {}, `${plural(score.comments, "comment")}`),
+          h("span", {}, `Raised ${count(score.points.filter((numbers) => numbers.length).length)} of ${plural(score.points.length, "point")}`, judged && nc()),
+          score.not_known > 0 && h("span", { class: "muted" }, `${count(score.not_known)} the judge could not decide on`))),
+      h("div", { class: "card change" },
+        h("div", { class: "cardhead" }, h("h3", {}, "Change")),
+        h("div", { class: run.change || "built" in score ? "two" : "one" },
+          ("built" in score || run.change) && column("Agent's change", run.change), column(run.change || "built" in score ? "Real fix" : "The pull request's change", detail.fix))));
   }
+
+  function column(label, change) {
+    return h("div", {}, h("div", { class: "colhead cap muted" }, label, change?.cut && h("span", { class: "badge" }, "Shortened")),
+      change?.text ? diff(change.text) : h("p", { class: "colhead muted" }, "No change."));
+  }
+
+  function log() {
+    const lines = h("pre", { class: "code" }), above = h("p", { class: "cap muted pad" });
+    const all = h("button", { type: "button", class: "btn btn-ghost btn-sm" }, "Show more");
+    // The server sends a long log's last lines only; the rest stays in its file, which is named.
+    const show = (got, last) => {
+      const more = got.log_lines - got.log.length;
+      lines.textContent = got.log.join("\n");
+      above.textContent = more > 0 ? `… ${plural(more, "line")} above${last ? `, in ${got.log_path}` : ""}` : "";
+      above.hidden = more <= 0;
+      all.hidden = more <= 0 || last;
+    };
+    show(detail, false);
+    all.onclick = async () => {
+      all.disabled = true;
+      try {
+        show(await api(query(true)), true);
+      } catch (error) {
+        above.textContent = error.message;
+        above.hidden = false;
+        all.disabled = false;
+      }
+    };
+    return h("details", { class: "card log" },
+      h("summary", {}, icon("chev", "chev muted"), icon("term", "muted"), h("h3", { class: "grow" }, "Log"), h("span", { class: "cap muted num" }, plural(detail.log_lines, "line"))),
+      above, lines, h("div", { class: "pad" }, all));
+  }
+}
+
+// A unified diff, line by line as text, marked by its first character; a file's own header lines are not changes.
+// ponytail: a removed line that read "-- x" shows as a header; reading the hunk lengths would tell them apart.
+function diff(text) {
+  const kind = (line) => /^(diff --git |index |--- |\+\+\+ )/.test(line) ? "hunk" : { "+": "add", "-": "del", "@": "hunk" }[line[0]] || null;
+  return h("div", { class: "diff" }, text.replace(/\n$/, "").split("\n").map((line) => h("div", { class: kind(line) }, line || " ")));
 }
 
 addEventListener("hashchange", () => {

@@ -3658,6 +3658,7 @@ class TestExperiments(Made, unittest.TestCase):
         self.assertIn("+    return a + b", detail["fix"]["text"])
         self.assertIn("+def test_add():", detail["fix"]["text"])
         self.assertEqual((len(detail["log"]), detail["log_lines"] > 2, detail["task"]["issues"][0]["title"]), (2, True, "Issue 7"))
+        self.assertEqual(Path(detail["log_path"]), place / "logs" / "7.log")
         with self.assertRaisesRegex(ValueError, "demo has no task 99"):
             experiments.detail("demo", "99")
         # A run that is gone leaves the experiment stopped, with partial results.

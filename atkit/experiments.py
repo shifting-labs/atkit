@@ -38,7 +38,8 @@ WORD = re.compile(r"[a-z]+")  # an effort: a model's own name may hold an @, as 
 BUSY = 0.5  # the share of the machine's processors in use above which a run waits
 SLEPT = 60  # the seconds the wall clock may run ahead of the steady one before the machine counts as having slept
 INSTALL = {"Claude Code": "npm install -g @anthropic-ai/claude-code", "Codex": "npm install -g @openai/codex"}  # each agent's own install command
-CUT = 200_000  # the characters of a change or a log a page is sent at most
+CUT = 200_000  # the characters of a change a page is sent at most
+LONG = 2000  # the lines of a task's log a page is sent at most; the rest stays in the file
 RUNNER = [sys.executable, "-m", "atkit.cli", "experiment"]  # how a page starts an experiment's work: as a person would
 
 
@@ -770,7 +771,7 @@ def cut(text):
 def detail(name, task_id, lines=40):
     """A fix task as its detail screen shows it: the task and its check; each saved run with its outcome, its numbers,
     its score and its change; the pull request's own change, read from the clone; and the last lines of the task's
-    build and test log, all of them with None."""
+    build and test log, with how many it has and where it is."""
     settings, found = load(name)
     task = next((one for one in found["tasks"] if one["id"] == task_id), None)
     if task is None:
@@ -787,7 +788,7 @@ def detail(name, task_id, lines=40):
     said = log.read_text(encoding="utf-8", errors="replace").splitlines() if log.is_file() else []
     return {"task": {key: task.get(key) for key in ("id", "title", "pull", "merged", "issues", "files", "tests")}, "check": task.get("check"),
             "runs": sorted(saved, key=lambda one: (one["setup"], one["run"])), "fix": None if failed else cut(fix),
-            "log": said[-lines:] if lines else said, "log_lines": len(said)}
+            "log": said[-lines:], "log_lines": len(said), "log_path": str(log)}
 
 
 def batched(task):
