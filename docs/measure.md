@@ -24,12 +24,17 @@ the machine.
 The last call that could write matters, because a test that ran before it did not see the work as it was left. Where
 nothing says whether a call wrote, a command or a subagent may have, and a tool did not: the tools that write say so.
 When a command or a subagent that may have written comes after the last test, whether that test passed or failed, the
-first signal is not known.
+first signal is not known. A test that failed counts against the work only where the same command line passed before
+the work was last written, so that the work broke it. One that never passed may have failed before the work began, as
+a test broken elsewhere or a command run in the wrong folder does: the tests before it decide, and with none the signal
+is not known.
 
-A result is not kept when its commit was reverted, when it was reworked or rewritten, or when its last check
-failed. It is reworked when more than half of the lines it wrote are gone from its commit or from the main branch,
-and rewritten when more than half of them are removed later in the same task, before its commit: the work was mostly
-redone. A line edited a little, as by a small fix, is not gone. It is kept when all four signals are good.
+A result is not kept when its commit was reverted, when it was reworked or rewritten, or when the last check that
+counts failed. It is reworked when more than half of the lines it wrote, in the files its commit holds, are gone from
+its commit or from the main branch. A file the commit leaves out is not in it to be redone: a piece of the work
+committed apart, or a scratch file nobody commits. It is rewritten when more than half of its lines are removed later
+in the same task, before its commit. Either way the work was mostly redone. A line edited a little, as by a small fix,
+is not gone. It is kept when all four signals are good.
 
 A commit is reverted when git's own revert names it, or when a commit on the main branch within a week takes out more
 than half of the lines it added and puts back more than half of those it took out, whatever its message says and even

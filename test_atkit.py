@@ -84,8 +84,27 @@ class TestCheck(unittest.TestCase):
     def test_a_test_that_ran_before_the_last_write_does_not_count(self):
         self.assertEqual(self.check(call("pytest", 20, 30, failed=False), call("edit", 40, 41, wrote=True)), "none ran")
 
-    def test_the_last_test_decides(self):
-        self.assertEqual(self.check(call("edit", 10, 11, wrote=True), call("pytest", 20, 30, failed=False), call("pytest", 40, 50, failed=True)), "failed")
+    def test_a_test_the_work_broke_fails_it(self):
+        # It passed before the last write and failed after it: the work broke it. The last test that counts decides.
+        before, edit = call("pytest", 1, 5, failed=False), call("edit", 10, 11, wrote=True)
+        self.assertEqual(self.check(before, edit, call("pytest", 40, 50, failed=True)), "failed")
+        self.assertEqual(self.check(before, edit, call("pytest", 40, 50, failed=True), call("mvn", 60, 70, failed=False)), "passed")
+
+    def test_a_test_that_never_passed_says_nothing_of_the_work(self):
+        def ran(line, start, end, **ended):
+            one = call("pytest", start, end, **ended)
+            one[0]["line"] = line
+            return one
+
+        edit = call("edit", 10, 11, wrote=True)
+        # It may have failed before the work began, so the checks before it decide, and with none nobody knows.
+        self.assertEqual(self.check(edit, call("pytest", 40, 50, failed=True)), "not known")
+        self.assertEqual(self.check(edit, ran("pytest tests/a.py", 20, 30, failed=False), ran("pytest", 40, 50, failed=True)), "passed")
+        # It passed after the last write and failed with nothing written since: the work did not break it.
+        self.assertEqual(self.check(edit, call("pytest", 20, 30, failed=False), call("pytest", 40, 50, failed=True)), "passed")
+        # The same command is the same line: another one that passed before the work does not count for it.
+        self.assertEqual(self.check(ran("pytest tests/a.py", 1, 5, failed=False), edit, ran("pytest", 40, 50, failed=True)), "not known")
+        self.assertEqual(self.check(ran("pytest", 1, 5, failed=False), edit, ran("pytest", 40, 50, failed=True)), "failed")
 
     def test_no_call_says_whether_it_wrote(self):
         self.assertEqual(self.check(call("edit", 10, 11), call("pytest", 20, 30, failed=False)), "not known")
@@ -118,6 +137,7 @@ class TestCheck(unittest.TestCase):
 
     def test_a_call_that_may_have_written_after_the_last_test(self):
         edit, passed, failed = call("edit", 10, 11, wrote=True), call("pytest", 20, 30, failed=False), call("pytest", 20, 30, failed=True)
+        edit = [*call("pytest", 1, 5, failed=False), *edit]  # the test passed before the work, so its failure counts
 
         def later(kind="command", **ended):
             one = call("python", 40, 41, **ended)
@@ -415,6 +435,26 @@ class TestRepository(unittest.TestCase):
         whole = self.commit("the rest of the work", {"app.py": "\n".join(LINES) + "\n"}, date="2026-01-01T00:40:00+00:00")
         (one,) = atkit.results(self.named(*LINES), repo=self.repo)
         self.assertEqual((one.commit, one.signals["merged"], one.label), (whole, "merged as it was", "kept"))
+
+    def test_work_in_a_file_its_commit_leaves_out_is_not_redone(self):
+        # The agent also wrote a scratch file, which nobody commits: more than half of its lines are in no commit.
+        scratch = ("scratch line number one", "scratch line number two", "scratch line number three", "scratch line number four")
+        events = self.uncommitted("app.py", "scratch.py")
+        events[2]["added"] = {"app.py": [kept.fingerprint(line) for line in LINES[:3]], "scratch.py": [kept.fingerprint(line) for line in scratch]}
+        self.commit("the person commits app.py", {"app.py": "\n".join(LINES[:3]) + "\n"}, date="2026-01-01T01:00:00+00:00")
+        (one,) = atkit.results(events, repo=self.repo)
+        self.assertEqual((one.found, one.signals["merged"], one.label), (True, "merged as it was", "kept"))
+        # The same where the agent committed it and the commit reached the main branch squashed.
+        name = self.work("the agent's commit", {"app.py": "\n".join(LINES) + "\n"})
+        self.commit("squashed", {"app.py": "\n".join(LINES) + "\n# squashed\n"})
+        lines = {"app.py": {kept.fingerprint(line) for line in LINES}, "scratch.py": {kept.fingerprint(line) for line in scratch}}
+        self.assertEqual(kept.merged(self.repo, name, "main", lines), "merged as it was")
+
+    def test_a_file_its_commit_holds_still_counts_beside_one_it_leaves_out(self):
+        # A person committed the agent's work with two of its three lines in app.py rewritten; the scratch file stays out.
+        mine = self.commit("the person rewrites two lines", {"app.py": LINES[0] + "\nmy own beta line\nmy own gamma line\n"})
+        lines = {"app.py": {kept.fingerprint(line) for line in LINES[:3]}, "scratch.py": {kept.fingerprint("scratch line number one")}}
+        self.assertEqual(kept.merged(self.repo, mine, "main", lines, found=True), "reworked")
 
     def adds_lines(self):
         """A commit on the main branch, on the first of January, that only adds four lines to app.py."""
@@ -1277,8 +1317,10 @@ class TestClaudeCode(unittest.TestCase):
         (one,) = atkit.results(passed)
         self.assertEqual((one.at, one.signals["check"]), (at(11), "passed"))
         self.assertEqual(atkit.calls(passed)[("command", "pytest")], {"runs": 1, "failed": 0, "nothing": 0, "seconds": 7.0})
-        failed = next(atkit.results(self.background(self.notice(10, "b", "failed", 1), done(11))))
-        self.assertEqual((failed.signals["check"], failed.label), ("failed", "not kept"))
+        failing = self.background(self.notice(10, "b", "failed", 1), done(11))
+        self.assertEqual([event["failed"] for event in failing if event["kind"] == "call_end" and event["id"] == "b"], [True])
+        # The test never passed before the work, so its failure says nothing of the work.
+        self.assertEqual(next(atkit.results(failing)).signals["check"], "not known")
         # With no notice the command has no end, and a command that was stopped neither passed nor failed.
         for events in (self.background(), self.background(self.notice(10, "b", "stopped", None), done(11)), self.background(self.notice(10, "b", "killed", 137), done(11))):
             self.assertEqual([event for event in events if event["kind"] == "call_end" and event["id"] == "b"], [])
@@ -1289,7 +1331,9 @@ class TestClaudeCode(unittest.TestCase):
 
     def test_how_a_command_gets_to_the_background_and_what_its_notice_says(self):
         def check(*after, **how):
-            return next(atkit.results(self.background(*after, done(11), **how))).signals["check"]
+            """How the command ended, as a check would read it."""
+            ends = [event["failed"] for event in self.background(*after, done(11), **how) if event["kind"] == "call_end" and event["id"] == "b"]
+            return ("failed" if ends[0] else "passed") if ends else "none ran"
 
         # A command that ran too long is moved there without being asked, and an older log does not name the job.
         # Either way the line that says it started is not its end: the notice is, here with a failure.
@@ -1413,7 +1457,9 @@ class TestClaudeCode(unittest.TestCase):
         self.assertEqual(claude_code.said("s2", 3, folder), ("thanks", "done", None, None))
         self.assertEqual(claude_code.said("s3", 1, folder), (None, "done", None, None))
 
-    FAILED = (prompt(0), use(1, "a", "Edit", file_path="/somewhere/private/app.py"), back(2, "a"), use(3, "b", "Bash", command="pytest"), back(4, "b", error=True), done(5), prompt(9))
+    # The tests passed before the edit and failed after it: the edit broke them.
+    FAILED = (prompt(0), use(1, "p", "Bash", command="pytest"), back(1, "p"), use(1, "a", "Edit", file_path="/somewhere/private/app.py"), back(2, "a"),
+              use(3, "b", "Bash", command="pytest"), back(4, "b", error=True), done(5), prompt(9))
 
     def host(self, typed, *arguments):
         """Run the example host with what a person types, and give back what it printed."""
@@ -2298,12 +2344,12 @@ class TestReport(unittest.TestCase):
         self.assertRegex(text, r"not kept\s+1\n")
         self.assertRegex(text, r"add-retry\s+not kept\s+failed")
         self.assertRegex(text, r"rename-flag\s+not clear\s+none ran\s+1\s+not known\s+not known\s+not known\s+came")
-        self.assertRegex(text, r"add-retry\s+not kept\s+failed\s+1, 1 failed\s")
+        self.assertRegex(text, r"add-retry\s+not kept\s+failed\s+2\s")
         self.assertNotIn("does not read", text)
         # The three tasks name their stages: one went all the way, and two have stood where they are since November.
         self.assertRegex(text, r"Work by its stage\s+3\n  moving\s+0\n  stuck\s+2\n  done\s+1\n")
         self.assertRegex(text, r"\nadd-retry    review\s+\d+\nrename-flag  working\s+\d+\n")
-        self.assertRegex(text, r"command pytest\s+3\s+1\s+0\s+97\n")
+        self.assertRegex(text, r"command pytest\s+4\s+1\s+0\s+137\n")
 
 
 class TestWriter(unittest.TestCase):

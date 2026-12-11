@@ -141,7 +141,10 @@ def is_check(start):
 
 def check(events, result, counts=None):
     """Checked at the end: did a build or a test pass after the last call that could write? Where a call that may have
-    written comes after the last check, nobody knows whether the check saw the work as it was left.
+    written comes after the last check, nobody knows whether the check saw the work as it was left. A check that failed
+    counts against the work only where the same command passed before the work was last written, so that the work broke
+    it. One that never passed may have failed before the work began, as a test broken elsewhere or a command run in the
+    wrong folder does, and says nothing of the work: the checks before it decide, and with none, nobody knows.
     `events` are those of the result's task. `counts` says of a file whether it is part of the work: a call that names
     its files and wrote none of the work, only a note beside it, is not the last write."""
     earlier = [event for event in events if event["at"] <= result["at"]]
@@ -157,7 +160,13 @@ def check(events, result, counts=None):
     checks = [(start, end) for start, end in calls if is_check(start) and (not writes or start["at"] >= max(writes))]
     if not checks:
         return "none ran"
-    start, end = max(checks, key=lambda call: call[1]["at"])
+    # ponytail: the same command is the same command line, exactly. Match more loosely if agents vary their lines.
+    same = lambda start: start.get("line") or start.get("name")
+    passed = {same(start) for start, end in calls if is_check(start) and not end.get("failed") and writes and end["at"] <= max(writes)}
+    counted = [(start, end) for start, end in checks if not end.get("failed") or same(start) in passed]
+    if not counted:
+        return "not known"
+    start, end = max(counted, key=lambda call: call[1]["at"])
     if any(at > start["at"] for at in unsure):
         return "not known"
     return "failed" if end.get("failed") else "passed"
@@ -426,6 +435,11 @@ def merged(repo, commit, main=None, lines=None, found=False, sketches=None):
     # The message git writes for a revert names the commit. A revert made by hand is found by its lines, below.
     if git(repo, "log", main, "--format=%H", "--fixed-strings", f"--grep=This reverts commit {name}")[1].strip():
         return "reverted"
+    if lines:
+        # The work's lines in a file its commit leaves out are not in it to be redone: a piece of the work committed
+        # apart, or a scratch file nobody commits.
+        touched = set(git(repo, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", name)[1].split("\0"))
+        lines = {path: found for path, found in lines.items() if inside(repo, path) in touched}
     # Where the result's own lines are not known, they are those the commit added, and the commit shows their text.
     own = None if lines else list(changed(repo, name))
     wanted = lines or by_path(own, "+")

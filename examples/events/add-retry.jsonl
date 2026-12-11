@@ -1,6 +1,8 @@
 {"format": "atkit", "version": 1}
 {"kind": "turn_start", "task": "add-retry", "turn": 1, "at": "2026-11-03T09:00:00Z", "provider": "example", "model": "model-a", "effort": "high", "setup": "3fa9c1d2-91be07aa", "started_by": "person"}
 {"kind": "message", "task": "add-retry", "turn": 1, "at": "2026-11-03T09:00:00Z", "mode": "start"}
+{"kind": "call_start", "task": "add-retry", "turn": 1, "at": "2026-11-03T09:01:00Z", "id": "c0", "type": "command", "name": "pytest", "line": "pytest tests"}
+{"kind": "call_end", "task": "add-retry", "turn": 1, "at": "2026-11-03T09:01:40Z", "id": "c0", "failed": false, "exit": 0, "wrote": false}
 {"kind": "call_start", "task": "add-retry", "turn": 1, "at": "2026-11-03T09:03:00Z", "id": "c1", "type": "tool", "name": "edit"}
 {"kind": "call_end", "task": "add-retry", "turn": 1, "at": "2026-11-03T09:03:05Z", "id": "c1", "failed": false, "wrote": true}
 {"kind": "call_start", "task": "add-retry", "turn": 1, "at": "2026-11-03T09:03:30Z", "id": "c2", "type": "command", "name": "pytest", "line": "pytest tests"}
