@@ -103,7 +103,7 @@ def guarded(replay, paths):
     person it would answer, and the lines by program."""
     table, unread, rules = replay.table(), replay.unread, replay.rules
     lines_all, covered = sum(row["lines"] for row in table.values()), sum(row["covered"] for row in table.values())
-    lines = ["AtKit guard", "", f"Policy: {len(rules['allow'])} allow and {len(rules['deny'])} deny rules about commands, from {', '.join(shown(path) for path in paths)}",
+    lines = ["AtKit guard", "", f"Policy: {len(rules['allow'])} allow and {len(rules['deny'])} deny rules about commands, from {', '.join(shown(path) for path in paths) or 'no file'}",
              *([] if rules["allow"] else ["It allows no command, so it covers no line. Name another policy with --policy FILE."]), "",
              f"{'Command lines':<34}{lines_all:>5}", f"  {'covered by the policy':<32}{covered:>5}" + (f"  {100 * covered / lines_all:.0f}%" if lines_all else "")]
     if unread:
@@ -331,11 +331,15 @@ def main(argv=None):
         parser.error(f"found no agent logs: no Claude Code or Codex sessions, and no events in {shown(sources.inbox())}. Name a folder of events: atkit {args.command} FOLDER")
     if args.command == "guard":
         try:
-            paths = args.policy or [guard.claude_settings()]
-            replay = guard.Replay(guard.policy(*paths))
+            paths = args.policy or [path for path in [guard.claude_settings()] if path.is_file()]
+            replay, records = guard.Replay(guard.policy(*paths)), guard.Records()
             for event in events.read(args.events) if args.events else sources.read(args.days):
                 replay.add(event)
+                records.add(event)
+            kept_at = sources.home() / "records.jsonl"
+            added = guard.keep(records.made, kept_at)
             print(guarded(replay, paths))
+            print(f"\nChange record: {len(records.made)} results, {added} not recorded before, kept in {shown(kept_at)}")
         except (ValueError, OSError) as wrong:
             parser.error(str(wrong))
         return 0

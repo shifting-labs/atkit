@@ -6,6 +6,7 @@ label for a closer look, never a judgement that a line is safe. Lines are read i
 counts only."""
 
 from collections import defaultdict
+from datetime import timezone
 import fnmatch
 from itertools import dropwhile
 import json
@@ -223,3 +224,61 @@ class Replay:
     def table(self):
         """{program: {"lines", "covered", and a count for each risk}}, the most lines first."""
         return dict(sorted(self.rows.items(), key=lambda item: (-item[1]["lines"], item[0])))
+
+
+class Records:
+    """The change record, made as the events go by: for each result the agent called ready, what made it and what a
+    person allowed on the way. Each record holds names, counts and times: the models that answered, the effort, the
+    setup's name, the harness's version, the asks since the task's last result by what they were about and how they were
+    answered, the commit the work started from where the events give it, and the result's commit. No path and no line."""
+
+    FORMAT, VERSION = "atkit-record", 1
+
+    def __init__(self):
+        self.made, self.task = [], None
+
+    def add(self, event):
+        if event["task"] != self.task:
+            self.task, self.facts, self.models, self.open, self.asks = event["task"], {}, set(), {}, defaultdict(int)
+        kind = event["kind"]
+        if kind == "turn_start":
+            self.facts.update({key: event[key] for key in ("effort", "setup", "harness_version", "base") if event.get(key) is not None})
+            if event.get("model"):
+                self.models.add(event["model"])
+        elif kind == "usage":
+            if event.get("model"):
+                self.models.add(event["model"])
+            if event.get("effort"):
+                self.facts["effort"] = event["effort"]
+        elif kind == "ask":
+            self.open[event.get("id")] = str(event.get("what") or "other")
+        elif kind == "answer" and event.get("id") in self.open:
+            self.asks[f"{self.open.pop(event['id'])} {event.get('outcome')}"] += 1
+        elif kind == "result" and event.get("ready"):
+            self.made.append({"format": self.FORMAT, "version": self.VERSION, "task": event["task"], "turn": event["turn"],
+                              "at": event["at"].astimezone(timezone.utc).isoformat().replace("+00:00", "Z"), "models": sorted(self.models),
+                              **{key: self.facts.get(key) for key in ("effort", "setup", "harness_version", "base")}, "asks": dict(sorted(self.asks.items())),
+                              "commit": event.get("commit"), "implied": bool(event.get("implied"))})
+            self.models, self.asks = set(), defaultdict(int)
+
+
+def keep(records, path):
+    """Append the records the file does not hold yet, one JSON line each, and return how many were added. A record is
+    known again by its task, turn and time, so reading the same logs twice adds nothing twice; no line is rewritten."""
+    path = Path(path)
+    seen = set()
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                one = json.loads(line)
+                seen.add((one["task"], one["turn"], one["at"]))
+            except (ValueError, KeyError, TypeError):
+                continue  # a line cut short by a stop is left as it is
+    fresh = [one for one in records if (one["task"], one["turn"], one["at"]) not in seen]
+    if fresh:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        cut = path.is_file() and path.stat().st_size and not path.read_bytes().endswith(b"\n")
+        with path.open("a", encoding="utf-8") as written:
+            written.write("\n" * bool(cut))  # a line a stop cut short stays apart from the next record
+            written.writelines(json.dumps(one) + "\n" for one in fresh)
+    return len(fresh)

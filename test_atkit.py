@@ -1247,12 +1247,13 @@ class TestClaudeCode(unittest.TestCase):
 
     def test_an_ask_to_the_person_and_their_answer_come_from_who_decided_each_call(self):
         person = {"permissionDecision": {"decision": "accept", "source": "user_temporary", "grantScope": "once"}}
-        events = self.read(prompt(0), use(1, "a", "Bash", command="git push"), {**back(31, "a"), **person},
+        events = self.read(prompt(0, version="2.1.9"), use(1, "a", "Bash", command="git push"), {**back(31, "a"), **person},
                            use(32, "b", "Edit", file_path="x"), {**back(40, "b", error=True), "toolDenialKind": "user-rejected"},
                            use(41, "c", "Bash", command="ls"), {**back(42, "c"), "permissionDecision": {"decision": "accept", "source": "config", "reasonType": "rule"}},
                            use(43, "d", "Bash", command="pwd"), back(44, "d"), use(46, "e", "AskUserQuestion"), {**back(50, "e"), **person}, done(51))
         self.assertEqual([(one["kind"], one["id"], one.get("what") or one.get("outcome"), one["at"].second) for one in events if one["kind"] in ("ask", "answer")],
                          [("ask", "a", "command", 1), ("answer", "a", "allowed", 31), ("ask", "b", "file", 32), ("answer", "b", "denied", 40)])
+        self.assertEqual([one["harness_version"] for one in events if one["kind"] == "turn_start"], ["2.1.9"])
         # A call whose log does not say who decided is not known to have asked or not.
         self.assertEqual({one["id"]: one.get("asked") for one in events if one["kind"] == "call_end"}, {"a": True, "b": True, "c": False, "d": None, "e": False})
 
@@ -1591,6 +1592,10 @@ class TestCodex(unittest.TestCase):
         self.assertIn("git commit -m x", [event.get("line") for event in events if event["kind"] == "call_start"])
         (spent,) = [event for event in events if event["kind"] == "usage"]
         self.assertEqual((spent["model"], spent["input"], spent["cached_input"], spent["output"]), ("model-b", 40, 60, 7))
+        self.assertEqual([event["harness_version"] for event in events if event["kind"] == "turn_start"], ["0.171.0"])
+        with_effort = [codex_line(0, "turn_context", cwd="/no/such/repo", model="model-b", effort="high") if line.get("type") == "turn_context" else line for line in lines]
+        (spent,) = [event for event in self.read(s1=with_effort) if event["kind"] == "usage"]
+        self.assertEqual(spent["effort"], "high")
 
     def test_a_file_in_another_shape_is_left_out_and_counted(self):
         home = self.home(s1=self.WORK, s2=[codex_meta("s2"), codex_turn(1), codex_end(5)], s3=[{"type": "something else", "payload": {}}])
@@ -1620,6 +1625,36 @@ class TestGuard(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
+        environ = mock.patch.dict(os.environ, {"ATKIT_HOME": str(self.root / "atkit")})
+        environ.start()
+        self.addCleanup(environ.stop)
+
+    def test_each_result_gets_one_record_of_what_made_it_kept_once(self):
+        def at(seconds):
+            return datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=seconds)
+        made = [{"kind": "turn_start", "task": "t", "turn": 1, "at": at(0), "harness_version": "1.2", "setup": "s1", "effort": "high", "base": "abc1234", "started_by": "person"},
+                {"kind": "usage", "task": "t", "turn": 1, "at": at(1), "model": "model-a"},
+                {"kind": "ask", "task": "t", "turn": 1, "at": at(2), "id": "c1", "what": "command"},
+                {"kind": "answer", "task": "t", "turn": 1, "at": at(3), "id": "c1", "outcome": "allowed"},
+                {"kind": "result", "task": "t", "turn": 1, "at": at(4), "ready": True, "commit": "4f2a9c1", "repo": "/a/secret/path"},
+                {"kind": "turn_start", "task": "t", "turn": 2, "at": at(5)},
+                {"kind": "usage", "task": "t", "turn": 2, "at": at(6), "model": "model-b", "effort": "low"},
+                {"kind": "result", "task": "t", "turn": 2, "at": at(7), "ready": False},
+                {"kind": "result", "task": "t", "turn": 2, "at": at(8), "ready": True, "implied": True}]
+        records = guard.Records()
+        for one in made:
+            records.add(one)
+        first, second = records.made
+        self.assertEqual(first, {"format": "atkit-record", "version": 1, "task": "t", "turn": 1, "at": "2026-01-01T00:00:04Z", "models": ["model-a"], "effort": "high",
+                                 "setup": "s1", "harness_version": "1.2", "base": "abc1234", "asks": {"command allowed": 1}, "commit": "4f2a9c1", "implied": False})
+        self.assertEqual((second["models"], second["effort"], second["asks"], second["commit"], second["implied"]), (["model-b"], "low", {}, None, True))
+        path = self.root / "records.jsonl"
+        self.assertEqual((guard.keep(records.made, path), guard.keep(records.made, path)), (2, 0))  # read again, nothing twice
+        path.write_text(path.read_text() + '{"task": "cut sh')  # a stop cut the last line short
+        self.assertEqual(guard.keep([{**first, "turn": 9}], path), 1)
+        lines = path.read_text().splitlines()
+        self.assertEqual((len(lines), json.loads(lines[-1])["turn"]), (4, 9))
+        self.assertNotIn("secret", path.read_text())
 
     def test_a_line_is_split_into_its_commands_and_one_that_can_run_more_is_never_covered(self):
         words = lambda line: [one["words"] for one in guard.commands(line)]
@@ -1703,6 +1738,7 @@ class TestGuard(unittest.TestCase):
         self.assertRegex(text, r"network +1\n  deletes +1")
         self.assertRegex(text, r"\ngit +2 +2 +1")
         self.assertNotIn("secret-word", text)
+        self.assertIn("Change record: 0 results, 0 not recorded before", text)
         policy.write_text("# nothing yet\n")
         with contextlib.redirect_stdout(io.StringIO()) as said:
             cli.main(["guard", str(folder), "--policy", str(policy)])

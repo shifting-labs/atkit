@@ -61,6 +61,18 @@ and for those about commands:
 Codex's log does not say which calls asked you, so for its sessions Guard says the asks are not known, and does not
 count them as none.
 
+## The change record
+
+Each run of `atkit guard` also keeps one record for each result your agents called ready, in `records.jsonl` in AtKit's
+folder: the models that answered, the effort, the setup's name, the harness's version, the asks since the task's last
+result by what they were about and how you answered, the commit the work started from where the events give it, and
+the result's commit. Records are only added to the file, never changed, and a result already recorded is not recorded
+again. For a change in your repository, the record says which setup made it and what you allowed on the way. It holds
+names, counts and times, and no path or line.
+
+Claude Code's log names its version and each answer's model. Codex's log names its version, model and effort. Neither
+names a setup or the commit the work started from: a harness that writes its own events can.
+
 ## What it shows
 
 The command lines, the share the policy covers, the risks among the covered lines, and for each program its lines,

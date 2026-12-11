@@ -167,7 +167,7 @@ def text(content):
 
 def session(task, members):
     """The events of one session, from its own file and those of the agents it started."""
-    turn, repo, model = 0, None, None
+    turn, repo, model, effort, version = 0, None, None, None, None
     wrote, commit, ended = False, None, None
     seen, spent = set(), set()  # each record counts once, wherever it is kept
 
@@ -184,16 +184,17 @@ def session(task, members):
     for entry, agent in heapq.merge(*streams, key=lambda pair: str(pair[0]["timestamp"])):
         at, payload, kind = entry["timestamp"], entry["payload"], entry.get("type")
         if kind == "session_meta" and not agent:
-            repo = payload.get("cwd") or repo
+            repo, version = payload.get("cwd") or repo, payload.get("cli_version") or version
         elif kind == "turn_context" and not agent:
-            repo, model = payload.get("cwd") or repo, payload.get("model") or model
+            repo, model, effort = payload.get("cwd") or repo, payload.get("model") or model, payload.get("effort") or effort
         elif kind == "token_usage_record" and payload.get("response_id") not in spent:
             spent.add(payload.get("response_id"))
             usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
             cached = usage.get("cached_input_tokens") or 0
             # ponytail: Codex counts the cached tokens inside input_tokens, as OpenAI's usage does.
             whole = usage.get("input_tokens")
-            yield event("usage", at, model=model, input=whole - cached if isinstance(whole, int) else whole, cached_input=cached, output=usage.get("output_tokens"))
+            # Codex names a turn's model and effort just after the turn starts, so they go with the tokens they spent.
+            yield event("usage", at, model=model, effort=effort, input=whole - cached if isinstance(whole, int) else whole, cached_input=cached, output=usage.get("output_tokens"))
         elif kind == "event_msg" and not agent and payload.get("type") == "task_started":
             person = (payload.get("turn_attribution") or {}).get("turn_trigger") in PERSON
             if person:
@@ -202,7 +203,7 @@ def session(task, members):
                 wrote, commit = False, None
             ended = None
             turn += 1
-            yield event("turn_start", at, provider="openai", started_by="person" if person else "automation")
+            yield event("turn_start", at, provider="openai", started_by="person" if person else "automation", harness_version=version)
             if person:
                 yield event("message", at, mode="start")
         elif kind == "event_msg" and not agent and payload.get("type") in ("task_complete", "turn_aborted"):

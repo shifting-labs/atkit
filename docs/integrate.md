@@ -104,6 +104,10 @@ or `ran out`. Give an ask the `id` of the call it was about, and say on that cal
 person was asked. Where no `call_end` says, Guard does not know how many asks there were, and does not count them as
 none.
 
+For the change record, a `turn_start` may give the `model`, the `effort`, the `setup` name, the `harness_version` and
+the `base`, the commit the work started from. A `usage` may give the `model` and the `effort` instead, where a harness
+knows them only once the turn has begun.
+
 The fingerprint of a line is made the same way in every language:
 
 1. A line ends at a line feed (`\n`) and at nothing else.

@@ -55,7 +55,8 @@ its results there, without the terminal. Its work goes on when the page is close
 
 The first version of Guard replays a permission policy on the commands your agents ran: `atkit guard` says how many of
 their command lines the policy would have let through, and which of those write outside the workspace, use the
-network, delete, or run another command.
+network, delete, or run another command. It also keeps a record of what made each result: the model, the harness's
+version and what you allowed on the way.
 
 ## Try it
 

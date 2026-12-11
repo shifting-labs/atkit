@@ -392,7 +392,8 @@ def session(task, paths):
                     yield from result()
                     wrote, commit, ended = False, None, None
                 turn += 1
-                yield event("turn_start", at, provider="anthropic", started_by="person" if person else "automation")
+                yield event("turn_start", at, provider="anthropic", started_by="person" if person else "automation",
+                            harness_version=entry.get("version") if isinstance(entry.get("version"), str) else None)
                 for call, failed in () if person else outcomes(opening(entry)):
                     if call in running:
                         running.discard(call)
