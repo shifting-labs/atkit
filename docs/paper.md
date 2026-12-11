@@ -1,6 +1,6 @@
 # AtKit: testing coding agents on the work they really did
 
-*This is a draft. It sets out the whole design. Most of its findings are expected and not tested yet; Sections 4.1 and 4.2 report the first checks. [What works today](../README.md#what-works-today) says what is built.*
+*This is a draft. It sets out the whole design. Most of its findings are expected and not tested yet; Sections 4.1 to 4.3 report the first checks. [What works today](../README.md#what-works-today) says what is built.*
 
 ## Abstract
 
@@ -80,14 +80,14 @@ An event is one JSON object on one line of a file. A harness appends events as i
 
 | Kind | Says | Its own fields |
 | --- | --- | --- |
-| `turn_start` | A turn began | `provider`, `model`, `effort`, `setup`, `started_by`, `agent_session` |
+| `turn_start` | A turn began | `provider`, `model`, `effort`, `setup`, `harness_version`, `base`, `started_by`, `agent_session` |
 | `turn_end` | A turn ended | `outcome`: completed, failed, stopped or interrupted |
 | `message` | The person sent a message | `mode`: start, queued or steer |
-| `call_start` | A command or a tool call began | `id`, `type`: command, tool or subagent, `name`, and `line` for a command |
-| `call_end` | That call ended | `id`, `failed`, `exit`, `wrote`, `files`, `added`, `removed`, `characters` |
+| `call_start` | A command or a tool call began | `id`, `type`: command, tool or subagent, `name`, `check`, and `line` for a command |
+| `call_end` | That call ended | `id`, `failed`, `exit`, `wrote`, `files`, `added`, `removed`, `sketches`, `asked`, `characters` |
 | `ask` | The agent asked the person to allow something | `id`, `what`: command, file or other |
 | `answer` | The ask was settled | `id`, `outcome`: allowed, denied or ran out |
-| `usage` | The tokens a turn or a model call spent | `input`, `cached_input`, `output`, `cost` |
+| `usage` | The tokens a turn or a model call spent | `input`, `cached_input`, `output`, `cost`, `model`, `effort` |
 | `result` | The agent reported its work | `ready`, `commit`, `implied`, `repo` |
 | `stage` | The work entered a stage on its way | `stage`, `done` |
 
@@ -129,7 +129,7 @@ Measure answers two questions about every turn and one about every result.
 | Merged as it was | Did the commit reach the main branch as it was? | Git history | merged as it was, reworked, reverted, replaced, not merged yet |
 | Said | What did the person's next words say of the work? Read only by the judge, when it is switched on | The person's words and later commit subjects | small fix, new wish, bug fix, redo, revert, not clear |
 
-When a command or a subagent that may have written comes after the last check, nobody knows whether that check saw the work as it was left, and the first signal is not known. A report that the work is not ready ends no result: what was done before it is a part of the next ready one. A result is reworked when more than half of the lines it wrote are gone from its commit, or from the main branch after a merge that changed it. It is rewritten when more than half of them are removed later in the same task, before the work is committed. Either way the work was mostly redone. A line edited a little, as by a small fix, is not gone. It is reverted when a later commit on the main branch reverts its commit: git's own revert names it, or, whatever its message says, a commit within a week takes out more than half of the lines it added and puts back more than half of those it took out, even with lines of its own besides. Lines it puts in again anywhere were moved, not taken out, and most of what it takes out must be the work's: a commit that clears away far more, such as a part of the product, is new work. Where the work only added lines, taking most of them out with little in their place reverts it, and with other lines in their place the signal is "replaced": a revert or new work, which lines alone cannot tell. A line is followed by its text without its indentation, and a line too short to tell apart, such as a lone brace, is not followed. Only what happened before the work was accepted counts against it. Work is accepted when it is committed, and then when it reaches the main branch. A change made after that is new work: the lines are followed up to the work's commit, and the main branch is read as it stood when the work arrived there, not as it stands now.
+When a command or a subagent that may have written comes after the last check, nobody knows whether that check saw the work as it was left, and the first signal is not known. A check that failed counts against the work only where the same command passed before the work was last written, so that the work broke it: one that never passed may have failed before the work began, and the checks before it decide. A report that the work is not ready ends no result: what was done before it is a part of the next ready one. A result is reworked when more than half of the lines it wrote, in the files its commit holds, are gone from its commit, or from the main branch after a merge that changed it. A file the commit leaves out, a piece committed apart or a scratch file nobody commits, is not in it to be redone. It is rewritten when more than half of them are removed later in the same task, before the work is committed. Either way the work was mostly redone. A line edited a little, as by a small fix, is not gone. It is reverted when a later commit on the main branch reverts its commit: git's own revert names it, or, whatever its message says, a commit within a week takes out more than half of the lines it added and puts back more than half of those it took out, even with lines of its own besides. Lines it puts in again anywhere were moved, not taken out, and most of what it takes out must be the work's: a commit that clears away far more, such as a part of the product, is new work. Where the work only added lines, taking most of them out with little in their place reverts it, and with other lines in their place the signal is "replaced": a revert or new work, which lines alone cannot tell. A line is followed by its text without its indentation, and a line too short to tell apart, such as a lone brace, is not followed. Only what happened before the work was accepted counts against it. Work is accepted when it is committed, and then when it reaches the main branch. A change made after that is new work: the lines are followed up to the work's commit, and the main branch is read as it stood when the work arrived there, not as it stands now.
 
 **A result with no commit.** Many results are never committed by the agent: a person commits the work later. An agent that does commit may print no commit's name. Such a result is tied to the commit that holds the most of its lines among those that touch the files it wrote, made from the start of its work to seven days after it. Work is often committed in pieces, so the first such commit may hold only a part, and one that holds less than a third of its lines does not hold the work. Another commit can touch the same files without holding the work at all, and is passed over. Only lines the files did not hold as the work began count, since every later version of a file holds the lines the work moved or edited a little. The report counts these apart, because a found commit can hold more than the agent's work.
 
@@ -137,11 +137,11 @@ When a command or a subagent that may have written comes after the last check, n
 
 The label follows one rule, applied in this order:
 
-1. **Not kept**: the commit was reverted, the result was reworked or rewritten, the check at the end failed, or, with the judge switched on, the person's words name a bug fix, a redo or a revert.
+1. **Not kept**: the commit was reverted, the result was reworked or rewritten, a check the work broke failed, or, with the judge switched on, the person's words name a bug fix, a redo or a revert.
 2. **Kept**: the commit was merged as it was, the check at the end passed, the tests were not weakened, and its files were left alone.
 3. **Not clear**: every other result.
 
-Each signal is shown beside the label, so nobody has to trust the rule. A weakened test and a file changed again are flags for a person to read. They are not proof of a wrong result: work often goes on in steps on the same files, and a removed test can be right.
+Each signal is shown beside the label, with what it rests on and the step of the rule that gave the label, so nobody has to trust the rule. A weakened test and a file changed again are flags for a person to read. They are not proof of a wrong result: work often goes on in steps on the same files, and a removed test can be right.
 
 AtKit does not judge the code itself. It reads what followed the agent's claim, as one judges a repair by whether it had to be redone. The rule is short enough to state as code:
 
@@ -162,9 +162,11 @@ Three tasks show how it reads:
 | B | The agent reports ready. The person finds a fault and rewrites ten of its lines before merging | Not kept |
 | C | The tests pass and its files are left alone, but the commit is not merged yet | Not clear |
 
-**The judge.** Some results look kept in the lines while the person said they were wrong. An optional judge reads the person's words to find them: what they asked, their messages after the result up to the agent's next one, and the subjects of later commits on the result's files. It answers small fix, new wish, bug fix, redo, revert or not clear, and quotes the words it rests on. Five rules keep a model's bias from mattering. It reads words, never code. It sees no agent or model names, and none of the agent's own words. Its quote must appear in the person's message, or the answer counts as not clear. It can make a result not kept but never kept, and it runs only where the lines leave the label open. Its agreement with a person is measured on a sample it was not tuned on, split by agent and with names swapped, and one maker's agent is judged through another maker's lane where both are installed. A lane is how AtKit reaches a model: a function that takes a question and returns text. The built-in lanes use two agents' own command lines, with no tools and no saved session. The judge is off until the user switches it on, and only then do those words leave the machine.
+**The judge.** Some results look kept in the lines while the person said they were wrong. An optional judge reads the person's words to find them: what they asked, their messages after the result up to the agent's next one, and the subjects of later commits on the result's files. It answers small fix, new wish, bug fix, redo, revert or not clear, and quotes the words it rests on. Five rules keep a model's bias from mattering. It reads words, never code. It sees no agent or model names, and none of the agent's own words. Its quote must appear in the person's message, or the answer counts as not clear. It can make a result not kept but never kept, and it reads the words only of results the lines do not already call not kept. Its agreement with a person is measured on a sample it was not tuned on, split by agent and with names swapped, and one maker's agent is judged through another maker's lane where both are installed. A lane is how AtKit reaches a model: a function that takes a question and returns text. The built-in lanes use two agents' own command lines, with no tools and no saved session. The judge is off until the user switches it on, and only then do those words leave the machine.
 
 Two numbers come from the labels. The kept share is the results that were kept over those that were kept or not kept, with the not-clear count beside it. The cost per kept result divides the minutes, tokens and dollars of all tasks by the results that were kept, so a setup that often misses pays for its misses.
+
+**The tries behind a result.** Each result also carries a trial ledger: how often each build and test ran behind it, since the task's last result, and how many of those runs failed before the last one that passed, or all of them where none passed. A test the agent reports as passing stands on that many tries.
 
 **Whether work is moving.** Kept or not kept is asked of work that is finished. A second question is asked of work on its way: is it moving, or is it stuck? Work passes through stages, such as working, review, approved and merged, and a harness writes a `stage` event each time the work enters one. Measure reads the last of them for each task. The work is done when that event says the stage is its end. It is moving when the stage was entered within the last two days, and stuck when nothing has moved it since. Two days is a setting. Measure reports the work that is stuck, with its stage and how long it has been there, and the stuck share of the work that is not done, with its range. A stage's name is the harness's own, and AtKit reads only which stage is the end. Where a harness names no stage, Measure works three out from the repository, for each result whose lines were left alone: not committed, committed, and merged, which is the end. A result that was rewritten, reworked or reverted is no longer on its way, and is left out.
 
@@ -188,7 +190,7 @@ Improve answers two questions: did a change help, and which setup is better on t
 
 Guard answers two questions: what would a permission policy let through, and what made a change.
 
-**Policy replay.** A policy is a set of allow rules. A rule names the words a command starts with, and it covers a command line only when every command in that line matches a rule. A line that can run more than its words say, through command substitution or a variable set in front of it, is never covered. Guard replays a policy against the asks and the commands in the events and reports five counts: the asks the policy would answer by itself, the minutes of waiting it would save, the asks the person denied that it would allow, the risks among the asks it answers, and the share of all commands it covers. A risk is a label that calls for a closer look, such as a write outside the workspace, network access, a delete, or a command that runs another command. It is never a judgement that a line is safe.
+**Policy replay.** A policy is a set of allow rules. A rule names the words a command starts with, and it covers a command line only when every command in that line matches a rule. A line that can run more than its words say, through command substitution or a variable set in front of it, is never covered. Guard replays a policy against the asks and the commands in the events and reports five counts: the asks the policy would answer by itself, the minutes of waiting it would save, the asks the person denied that it would allow, the risks among the asks it answers, and the share of all commands it covers. A risk is a label that calls for a closer look, such as a write outside the workspace, network access, a delete, or a command that runs another command. It is never a judgement that a line is safe. A log that does not say whether the person was asked about a call leaves the ask counts not known, never zero.
 
 **The change record.** For each result Guard keeps one record: the model that answered, the effort, the `setup` name, the harness's version, the asks by kind and outcome, the base commit and the result's commit. Records are appended to one file and never rewritten. For any change in its repository, a team can then say which agent setup made it and what a person allowed on the way.
 
@@ -221,10 +223,10 @@ A third party uses AtKit through four surfaces, and each carries a version.
 | --- | --- | --- |
 | Events in | A harness in any language | The event format of Section 3.1 |
 | Results out | A host application that draws its own pages | JSON files of names, counts and times, one for each table |
-| Command line | A person, a script or CI | `atkit report`, `atkit check`, `atkit bench`, `atkit guard` and `atkit ui` |
+| Command line | A person, a script or CI | `atkit report`, `atkit check`, `atkit experiment`, `atkit guard`, `atkit sources` and `atkit ui` |
 | Python functions | A Python harness or a notebook | The same steps as calls that return plain data |
 
-`report` runs Measure, `check` runs the change check, `bench` cuts cases and runs experiments, `guard` replays a policy and writes the change record, and `ui` opens the local page.
+`report` runs Measure and `check` the change check, `experiment` cuts cases from merged pull requests and runs experiments, `guard` replays a policy and adds to the change record, `sources` lists the logs AtKit found and lets a person add a folder or switch one off, and `ui` opens the local page.
 
 **Events in.** A Python harness can use AtKit's writer. It checks each event before it writes it, so a wrong one is refused where it was made, and it keeps one file for each task. After a crash it takes off a line that was cut short before it adds the next. A harness in another language writes the same lines itself, and `atkit report` names the file and the line of anything that is not an event. One process writes a task's file at a time.
 
@@ -236,6 +238,7 @@ The interface also lets a host check AtKit itself. `sample` gives results for a 
 pip install agent-test-kit
 atkit report
 atkit check --since 2026-11-01
+atkit experiment new NAME --repo /path/to/clone --agent claude-code --agent codex
 atkit ui
 ```
 
@@ -269,8 +272,10 @@ The local page lets a user run every step and see every result without a termina
 | Home | What needs a look now? | Analyze now, and open the worst item |
 | Results | Was the agent's work kept? | Filter by days, model and repository, open a result with its four signals, and label a sample by hand to check AtKit's own labels |
 | Changes | Did a change help? | Note a change, and see helped, worse or not clear with its range |
-| Experiments | Which setting is better on our own cases? | Pick cases and settings, then run, stop and compare |
+| Experiments | Which setting is better on our own cases? | Make an experiment from a repository's merged pull requests, check its cases, run and stop it, and compare its setups |
 | Guard | What would this policy let through? | Test rules against real asks, and export the change record |
+
+The Experiments page lists each experiment with its setups, how far it has got and its state. A new experiment first checks what it needs on the machine, and can copy how to build and test the repository from another experiment on it. The page then checks the experiment's cases, runs it and stops it. The work runs as its own process, the same command a person would type, so it goes on when the page is closed, and the page shows where it is when it is opened again. Its results give each setup's solved runs with their range and the cases whose runs all ended alike, each case's runs beside the pull request's own change, and, for an experiment of reviewers, the check of its judge.
 
 Five rules hold on every page:
 
@@ -354,23 +359,23 @@ Four rules govern the test:
 - **Small samples said plainly.** With 30 labels, an agreement of 80% could lie anywhere from about 63% to 90%. Finding 1 gives a first number, not a final one.
 - **Tuned here, checked elsewhere.** AtKit's rules were shaped on the first application's data. Findings 1 to 4 therefore show that it works where it was tuned. Findings 5 and 7 use a second source that it was not built on.
 
-The full results of such a test are the data of the team that ran it, and they stay with that team. This paper sets out the method, so that any team can run the same test on its own work. Section 4.1 reports, as counts alone, a first check of finding 1, and Section 4.2 a first experiment of Section 3.3 on public code.
+The full results of such a test are the data of the team that ran it, and they stay with that team. This paper sets out the method, so that any team can run the same test on its own work. Section 4.1 reports, as counts alone, a first check of finding 1, Section 4.2 a first experiment of Section 3.3 on public code, and Section 4.3 a first run of the whole test on a host application's history.
 
 ### 4.1 A first check
 
-One developer labelled 60 ready results from 14 days of their own sessions with a coding agent, in two samples of 30 drawn as the rules above describe. AtKit's rules were tuned on the first sample. The second was drawn after that, from results the first did not hold.
+One developer labelled 60 ready results from 14 days of their own sessions with a coding agent, in two samples of 30 drawn as the rules above describe. The second was drawn from results the first did not hold. Both shaped AtKit's rules: where AtKit and the person differed, the signals behind each result were read, and a rule that misread them was changed.
 
 | Sample | Lines alone | With the judge |
 | --- | --- | --- |
-| First 30, tuned on | 12 of 16 agree, 75% (55 to 100) | 13 of 17 agree, 76% (57 to 100) |
-| Second 30, not tuned on | 11 of 24 agree, 46% (25 to 65) | 13 of 24 agree, 54% (35 to 75) |
-| All 60 | 23 of 40 agree, 58% (43 to 72) | 26 of 41 agree, 63% (49 to 78) |
+| First 30 | 11 of 13 agree, 85% (67 to 100) | 12 of 13 agree, 92% (80 to 100) |
+| Second 30 | 12 of 18 agree, 67% (43 to 88) | 14 of 18 agree, 78% (56 to 95) |
+| All 60 | 23 of 31 agree, 74% (58 to 90) | 26 of 31 agree, 84% (71 to 97) |
 
-Each count is of the results that both AtKit and the person decided, with a 95% range drawn by task. Neither column reaches the bar of 80%, so finding 1 is not supported yet.
+Each count is of the results that both AtKit and the person decided, with a 95% range drawn by task. With the judge, the share is over the bar of 80%, but its range is not, and both samples shaped the rules. Finding 1 is not supported yet: it needs a sample drawn after the rules last changed.
 
-Most of the gap lies in one place. The lines called 17 results not kept, and the person called 10 of them kept. The person labelled from the words alone and could not see how much of the code had been redone. Counting each result the lines call not kept as the lines say, the share with the judge is 36 of 41, 88%.
+The lines and the person decide 8 results differently. On 7 of them the lines see work kept that the person called not kept: a test passed after the last write, no test was weakened, the lines were left alone, and the commit was merged as it was. Only the person's words tell these apart. The eighth lost most of its lines to a change the person asked for before the commit, which the person did not count against it.
 
-The judge read the person's words for the 42 results the lines left open. It found 4 of the 7 results the person called not kept and the lines did not, and it made 2 results not kept that the person called kept.
+The judge read the person's words for the 54 results the lines did not call not kept and that the person wrote after. It found 4 of those 7, and it made 1 result not kept that the person called kept.
 
 ### 4.2 A first experiment
 
@@ -384,6 +389,21 @@ Claude Code and Codex, each at its own default model and effort, replayed the me
 Same result counts the tasks where both runs of a setup ended alike. The gap between the two setups is 0 points, with a range of −30 to +30, so it is not clear which solved more.
 
 Both setups solved 4 tasks in every run and failed 2 in every run. Codex solved one task in both runs that Claude Code solved in neither, and Claude Code did the same on another. Claude Code's two runs ended differently on 2 tasks, so one run of each setup could have named either as better. The middle run took Claude Code 3.1 minutes and Codex 1.6. Ten tasks leave ranges this wide: telling these two setups apart needs more tasks.
+
+### 4.3 A first run of the test
+
+The test ran on the history of a desktop application that runs Claude Code and Codex for its user: 747 Claude Code sessions from 14 days, and 27 Codex sessions from one day. The application does not host AtKit. AtKit found the agents' folders among the application's data by itself, with no change to the application, and called no model.
+
+| # | Count | Outcome |
+| --- | --- | --- |
+| 1 | No result here was decided, so no label could be compared. On a developer's own sessions, AtKit agrees with the person on 74% by the lines alone and 84% with the judge (Section 4.1) | Not supported |
+| 2 | 61 ready results, all implied: 0 kept, 0 not kept, 61 not clear | Cannot be told |
+| 3, 4 | AtKit builds no leads yet | Not run |
+| 5 | An install from PyPI in 2 seconds, and a first report on two days of a developer's own logs in 166 seconds: 403 results, no file written, no model called | Supported |
+| 6 | The application does not host AtKit, so nothing reached past the four surfaces or needed to | Not run as written |
+| 7 | Measure ran on both agents' logs with no change to the format: 58 results and 101 programs and tools from Claude Code, 3 results and 19 from Codex. The application writes no events of its own | Runs on two harnesses' logs |
+
+Two things left every result not clear. Most were code reviews, whose agents try things out in files that are not meant to be kept. For the development work, AtKit found a commit for 7 results, and its merged signal agreed with the code host on all 7: 3 merged as they were, and 4 not merged yet. Kept also needs a build or a test that passed after the last write. In 3 of the 7 none ran, in 3 a write after the last check leaves it not known, and the one that passed is not merged yet. Seven results are too few for finding 2 in any case.
 
 ## 5 Limitations
 
