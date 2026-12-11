@@ -674,6 +674,22 @@ class TestRepository(unittest.TestCase):
         root = kept.toplevel(str(self.repo))
         self.assertEqual([kept.home(str(self.repo / name)) for name in ("kept.log", "new.py", "other.log", ".notes/deep/plan.md")], [root, root, None, None])
 
+    def test_the_files_of_a_repository_are_asked_about_in_one_go(self):
+        self.ignoring("*.log")
+        asked, real = [], kept.run
+
+        def counted(repo, *arguments, given=None):
+            asked.append(arguments[0])
+            return real(repo, *arguments, given=given)
+        self.addCleanup(setattr, kept, "run", real)
+        kept.run = counted
+        twice = str(self.repo / "sub" / ".." / "new.py")  # the same file, named another way
+        names = [str(self.repo / name) for name in ("app.py", "new.py", "run.log")] + [twice]
+        root = kept.toplevel(str(self.repo))
+        self.assertEqual(kept.repository({}, names), root)
+        self.assertEqual([kept.home(name) for name in names], [root, root, None, root])
+        self.assertEqual(asked.count("check-ignore"), 1)
+
     def test_a_result_s_repository_is_where_its_files_lie(self):
         # A second checkout in a folder the first one ignores, as an agent's own worktrees are kept. The session was
         # asked in the first, and worked in the second.

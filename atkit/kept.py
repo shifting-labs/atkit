@@ -191,7 +191,9 @@ def follow_up(events, result):
 def run(repo, *arguments, given=None):
     """git's exit code and what it printed, as bytes. `given` is what git reads."""
     try:
-        done = subprocess.run(["git", "-C", str(repo), *arguments], input=given, capture_output=True)
+        # AtKit reads history and never asks what changed on disk, so git's file monitor is turned off: a monitor that is
+        # behind makes every read of the index wait for it. An empty value turns it off in old versions of git as well.
+        done = subprocess.run(["git", "-C", str(repo), "-c", "core.fsmonitor=", *arguments], input=given, capture_output=True)
     except FileNotFoundError:
         raise ValueError("git is not installed, and reading a repository needs it") from None
     return done.returncode, done.stdout
@@ -220,19 +222,36 @@ def inside(repo, path):
         return None
 
 
-@lru_cache(maxsize=None)
+HOMES = {}  # each file's repository, as `home` tells it, kept as it is asked for
+
+
 def home(path):
     """The root of the repository a file is work in. None for a note or a scratch file, which an agent also writes: one
     that lies in no repository, in a home or a temporary folder, or one that its own repository ignores. A checkout that
-    lies inside another one, in a folder the outer one ignores, is a repository of its own.
-    ponytail: one question to git for each file; ask for a result's files in one go when reports get slow."""
-    folder = Path(path).parent
-    while not folder.is_dir() and folder != folder.parent:  # the folder may be gone by now
-        folder = folder.parent
-    root = toplevel(str(folder))
-    name = inside(root, path) if root else None
-    # git answers 0 for a file it ignores. A file it tracks is never ignored, whatever pattern it matches.
-    return None if name is None or git(root, "check-ignore", "--quiet", "--", name)[0] == 0 else root
+    lies inside another one, in a folder the outer one ignores, is a repository of its own."""
+    if path not in HOMES:
+        homes([path])
+    return HOMES[path]
+
+
+def homes(paths):
+    """Tell `home` for many files at once, with one question to git for each repository they lie in."""
+    asked = defaultdict(dict)
+    for path in set(paths) - HOMES.keys():
+        folder = Path(path).parent
+        while not folder.is_dir() and folder != folder.parent:  # the folder may be gone by now
+            folder = folder.parent
+        root = toplevel(str(folder))
+        name = inside(root, path) if root else None
+        if name is None:
+            HOMES[path] = None
+        else:
+            asked[root].setdefault(name, []).append(path)  # a file can be named in more than one way
+    for root, names in asked.items():
+        # git names the files it ignores. A file it tracks is never ignored, whatever pattern it matches.
+        failed, printed = run(root, "check-ignore", "--stdin", "-z", given="".join(name + "\0" for name in names).encode())
+        ignored = set(printed.decode("utf-8", "replace").split("\0")) if failed == 0 else set()
+        HOMES.update((path, None if name in ignored else root) for name, spelled in names.items() for path in spelled)
 
 
 def is_work(path):
@@ -245,6 +264,7 @@ def repository(lines, files, asked=None):
     named counting as one. `asked` is the repository of the folder the work was asked in, which wins a tie and stands
     where the files tell none."""
     weight = Counter()
+    homes(path for path in set(lines) | set(files) if Path(path).is_absolute())
     for path in set(lines) | set(files):
         if Path(path).is_absolute() and home(path):
             weight[home(path)] += len(lines.get(path, ())) or 1
