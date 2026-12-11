@@ -21,9 +21,14 @@
   .ak .verdict { display: flex; gap: 12px; align-items: center; }
   .ak .verdict p { font-size: 18px; line-height: 28px; font-weight: 600; }
   .ak #each { margin: 0; padding: 0 20px; list-style: none; }
-  .ak #each li { padding: 10px 0; border-bottom: 1px solid var(--border); }
-  .ak #each li:last-child { border-bottom: 0; }
+  .ak #each > li { padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .ak #each > li:last-child { border-bottom: 0; }
   .ak #each p { margin: 0; overflow-wrap: anywhere; }
+  .ak .why { margin: 6px 0; padding-left: 20px; color: var(--muted-foreground); }
+  .ak .why li { padding: 2px 0; overflow-wrap: anywhere; }
+  .ak .why .step { color: var(--foreground); font-weight: 600; }
+  .ak .why q { display: block; margin-top: 2px; font-style: italic; }
+  .ak .rule { font-weight: 600; }
   .ak .differs { color: var(--warning-text); }
 </style>
 </head>
@@ -102,6 +107,9 @@
   const base = location.pathname.replace(/\/$/, "");
   const $ = (id) => document.getElementById(id);
   const LABELS = ["kept", "not kept", "not clear"];
+  // The steps AtKit walks for a result, in order, each with what it rests on. The rule's answer comes last.
+  const STEPS = [["commit", "Commit"], ["check", "Checked at the end"], ["tests", "Tests"], ["again", "Left alone"], ["merged", "Merged"],
+                 ["follow_up", "Your next message"], ["said", "Your next words"]];
   const KEYS = {k: "kept", n: "not kept", u: "not clear"};
   const MARKS = {"match": ["check", "t-ok"], "do not match": ["x", "t-bad"], "not clear": ["wait", "t-wait"], "not known": ["wait", ""]};
   const VERDICTS = {
@@ -211,7 +219,18 @@
       const entry = each.appendChild(document.createElement("li"));
       line(entry, `${item.when}: ${item.files.join(", ")}${item.more ? ` and ${item.more} more` : ""}`, "mono cap");
       line(entry, `You: ${item.theirs}. AtKit: ${item.mine}${differs ? ", which differs." : "."}`, differs ? "differs" : "");
-      line(entry, `AtKit's signs: check ${item.signals.check}, tests ${item.signals.tests}, ${item.signals.again}, ${item.signals.merged}${item.signals.said ? `, your next words: ${item.signals.said}` : ""}.`, "muted cap");
+      const why = entry.appendChild(document.createElement("ol"));
+      why.className = "why cap";
+      for (const [name, title] of STEPS) {
+        if (!item.why[name]) continue;
+        const step = why.appendChild(document.createElement("li"));
+        const head = step.appendChild(document.createElement("span"));
+        head.className = "step";
+        head.textContent = name === "commit" ? `${title}. ` : `${title}: ${item.signals[name]}. `;
+        step.append(item.why[name]);
+        if (name === "said" && item.quote) step.appendChild(document.createElement("q")).textContent = item.quote;
+      }
+      line(entry, item.why.rule, "rule cap");
     }
     show("done");
   }

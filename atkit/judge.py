@@ -80,15 +80,21 @@ def plain(words):
     return " ".join(str(words or "").split()).casefold()
 
 
-def answer(reply, messages):
-    """The judge's answer, read from its reply: one of ANSWERS. A reply in another shape, or an answer whose quote is in
-    none of the person's messages as the judge read them, is not clear."""
+def parsed(reply):
+    """The JSON object in the judge's reply, or None for a reply in another shape."""
     found = re.search(r"\{.*\}", reply or "", re.DOTALL)  # a model may put the JSON in a block of code
     try:
         said = json.loads(found.group(0)) if found else None
     except ValueError:
-        return "not clear"
-    if not isinstance(said, dict) or said.get("answer") not in ANSWERS:
+        return None
+    return said if isinstance(said, dict) else None
+
+
+def answer(reply, messages):
+    """The judge's answer, read from its reply: one of ANSWERS. A reply in another shape, or an answer whose quote is in
+    none of the person's messages as the judge read them, is not clear."""
+    said = parsed(reply)
+    if not said or said.get("answer") not in ANSWERS:
         return "not clear"
     if said["answer"] != "not clear" and not (plain(said.get("quote")) and any(plain(said.get("quote")) in plain(one) for one in messages)):
         return "not clear"
@@ -125,11 +131,17 @@ def judge(results, later, lanes, makers=None, workers=WORKERS, among=None):
             return result
         lane, same = lane_for(makers.get(result.task), lanes)
         try:
-            words = answer(lane.ask(question(asked, messages, subjects(result))), shown(messages))
+            reply = lane.ask(question(asked, messages, subjects(result)))
+            words = answer(reply, shown(messages))
         except LaneError:
-            words = "not known"
+            reply, words = None, "not known"
         signals = {**result.signals, "said": words, "judge": lane.name + (" (same maker)" if same else "")}
-        return replace(result, signals=signals, label=kept.label(signals))
+        # The quote is the person's own words: the page on this machine shows it, and no file keeps it.
+        quote = str(parsed(reply)["quote"]) if words in ANSWERS and words != "not clear" else None
+        evidence = "The judge could not be asked." if words == "not known" else (
+            f"The judge, through {lane.name}, read your next words" + (f" and found: {words}." if quote else ", and they name no fix, redo or revert."))
+        why = {**result.why, "rule": kept.because(signals), "said": evidence}
+        return replace(result, signals=signals, label=kept.label(signals), why=why, quote=quote)
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         return list(pool.map(one, results))

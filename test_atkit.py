@@ -90,6 +90,20 @@ class TestCheck(unittest.TestCase):
         self.assertEqual(self.check(before, edit, call("pytest", 40, 50, failed=True)), "failed")
         self.assertEqual(self.check(before, edit, call("pytest", 40, 50, failed=True), call("mvn", 60, 70, failed=False)), "passed")
 
+    def test_the_check_says_what_it_rests_on(self):
+        def told(*calls):
+            words = {}
+            kept.check([event for one in calls for event in one], result(), told=words)
+            return words["check"]
+
+        edit = call("edit", 10, 11, wrote=True)
+        self.assertRegex(told(edit, call("pytest", 20, 30, failed=False)), r"^pytest passed at \d\d:\d\d after the last write at \d\d:\d\d\.$")
+        self.assertRegex(told(call("pytest", 1, 5, failed=False), edit, call("pytest", 20, 30, failed=True)),
+                         r"^pytest failed at \d\d:\d\d\. The same command passed at \d\d:\d\d, before the last write at \d\d:\d\d, so the work broke it\.$")
+        self.assertRegex(told(edit, call("pytest", 20, 30, failed=True)), r"^pytest failed after the last write at \d\d:\d\d, but never passed before")
+        self.assertRegex(told(edit, call("mvn", 20, 30, failed=False), call("pytest", 40, 50, failed=True)), r"^mvn passed at .*\. pytest failed after .*never passed")
+        self.assertRegex(told(edit), r"^No build or test ran after the last write at \d\d:\d\d\.$")
+
     def test_a_test_that_never_passed_says_nothing_of_the_work(self):
         def ran(line, start, end, **ended):
             one = call("pytest", start, end, **ended)
@@ -217,6 +231,8 @@ class TestLines(unittest.TestCase):
     def test_more_than_half_of_its_lines_gone_later_makes_it_rewritten(self):
         one = self.again(wrote(200, "app.py", ["a better alpha line", "a better beta line"], LINES[:2]))
         self.assertEqual((one.signals["again"], one.label), ("rewritten", "not kept"))
+        self.assertEqual((one.why["again"], one.why["rule"]), ("2 of its 3 lines were taken out again later in the task.",
+                                                               "Not kept, because most of its lines were taken out again before it was committed."))
         # Two lines of four are not more than half.
         four = self.again(wrote(200, "app.py", [], LINES[:2]), first=wrote(10, "app.py", LINES))
         self.assertEqual(four.signals["again"], "left alone")
@@ -356,6 +372,18 @@ class TestRepository(unittest.TestCase):
         (one,) = atkit.results(self.uncommitted("app.py"), repo=self.repo)
         self.assertEqual((one.commit, one.found, one.signals["again"]), (first, True, "left alone"))
         self.assertEqual((one.label, one.signals), ("kept", GOOD))
+        # Why it is kept: the step of the rule first, then what each signal rests on, with no path in it.
+        self.assertEqual(list(one.why), ["rule", "commit", "again", "check", "tests", "merged"])
+        self.assertTrue(one.why["rule"].startswith("Kept, because a test passed after the last write"))
+        self.assertEqual((one.why["commit"], one.why["merged"]), (f"AtKit found {first[:10]}, the commit that holds the most of its lines.", f"{first[:10]} is on main."))
+        self.assertEqual(one.why["again"], "No later call wrote its files.")
+        self.assertRegex(one.why["check"], r"^pytest passed at \d\d:\d\d after the last write")
+        self.assertNotIn("app.py", str(one.why))
+        self.assertEqual(out.tables([one])["results"]["rows"][0]["why"], one.why)
+        # A result no commit holds says so, and what keeps it from being kept.
+        (alone,) = atkit.results(self.uncommitted("notes.txt"), repo=self.repo)
+        self.assertEqual((alone.why["commit"], alone.why["merged"]), ("No commit holds it that AtKit can find.", "With no commit there is nothing to read."))
+        self.assertEqual(alone.why["rule"], "Not clear: no strong bad sign, but not every good one: tests not known, merged not known.")
         # A path given in full is found too, and one outside the repository ties nothing.
         self.assertEqual(next(atkit.results(self.uncommitted(str(self.repo / "app.py")), repo=self.repo)).commit, first)
         (outside,) = atkit.results(self.uncommitted("/elsewhere/app.py"), repo=self.repo)
@@ -2220,6 +2248,13 @@ class TestJudge(unittest.TestCase):
         lane, asked = self.lane("Judge O", "OpenAI", '{"answer": "bug fix", "quote": "the agent\'s export crashes on empty files"}')
         (one,) = judge.judge([self.result()], self.said, [lane], {"t1": "anthropic"})
         self.assertEqual((one.label, one.signals["said"], one.signals["judge"]), ("not kept", "bug fix", "Judge O"))
+        # What it rests on: the person's words, which the page shows and no file keeps.
+        self.assertEqual((one.why["said"], one.why["rule"], one.quote),
+                         ("The judge, through Judge O, read your next words and found: bug fix.", "Not kept, because your next words ask for a bug fix.", "the agent's export crashes on empty files"))
+        self.assertNotIn("crashes", json.dumps(out.tables([one])))
+        lane, asked = self.lane("Judge O", "OpenAI", '{"answer": "not clear", "quote": ""}')
+        (calm,) = judge.judge([self.result()], self.said, [lane], {"t1": "anthropic"})
+        self.assertEqual((calm.why["said"], calm.quote), ("The judge, through Judge O, read your next words, and they name no fix, redo or revert.", None))
         # It read the person's words with every name made "the agent", and never the agent's own words.
         self.assertIn("<message>the agent's export crashes on empty files, fix it</message>", asked[0])
         self.assertIn("<asked>please add the export</asked>", asked[0])
@@ -2503,7 +2538,7 @@ class TestOut(unittest.TestCase):
         self.assertEqual(made["results"]["rows"][1], {"key": "t1|" + at(1).isoformat(), "task": "t1", "turn": 2, "at": "2026-01-01T00:00:01Z", "label": "kept", "implied": False,
                                                       "commit": "4f2a9c1", "commit_found": True,
                                                       "signals": {"check": "passed", "tests": "not weakened", "again": "left alone", "merged": "merged as it was", "follow_up": "none",
-                                                                  "said": None, "judge": None}, "trials": {}})
+                                                                  "said": None, "judge": None}, "trials": {}, "why": {}})
         self.assertIsNone(made["results"]["rows"][0]["commit"])
         self.assertEqual(made["work"]["rows"][0], {"task": "t1", "stage": "review", "since": "2026-01-01T00:00:00Z", "state": "stuck"})
         self.assertEqual(made["calls"]["rows"], [{"type": "command", "name": "pytest", "runs": 3, "failed": 1, "found_nothing": 0, "seconds": 12.3}])
@@ -2685,7 +2720,9 @@ class TestPage(unittest.TestCase):
         result = json.loads(body)
         self.assertEqual((status, [item["key"] for item in result["items"]], [item["theirs"] for item in result["items"]]), (200, keys, ["kept"] * 3 + ["not clear"]))
         self.assertEqual({item["mine"] for item in result["items"]}, {"kept", "not kept"})
-        self.assertEqual(set(result["items"][0]["signals"]), {"check", "tests", "again", "merged", "said"})
+        self.assertEqual(set(result["items"][0]["signals"]), {"check", "tests", "again", "merged", "follow_up", "said"})
+        # Each result comes with why AtKit labelled it so, now that it may be seen.
+        self.assertTrue(all({"why", "quote"} <= set(item) for item in result["items"]))
         self.assertNotIn("/home/someone", body)
 
     def test_answers_are_kept_as_they_are_given_and_a_later_visit_goes_on(self):

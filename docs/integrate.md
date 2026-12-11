@@ -41,7 +41,7 @@ anything that is not an event.
 | File | Holds |
 | --- | --- |
 | `summary.json` | The counts, the kept share and the stuck share with their ranges, and the kinds AtKit did not read |
-| `results.json` | One row for each result: its label, its signals and its commit |
+| `results.json` | One row for each result: its label, its signals, why it has that label, and its commit |
 | `work.json` | One row for each piece of work: its stage, since when, and whether it is moving, stuck or done |
 | `calls.json` | One row for each program and tool: its runs, failures, searches that found nothing, and seconds |
 

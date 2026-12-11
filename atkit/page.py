@@ -21,7 +21,7 @@ NAMED = 6  # the files named for a result
 MOST = 10_000  # the bytes the page may send in one answer
 BUSY_EVERY = 10  # the seconds a page waits before it asks again whether the machine is busy
 ASSETS = {"atkit.css": "text/css; charset=utf-8", "atkit.js": "text/javascript; charset=utf-8", "geist.woff2": "font/woff2", "geist-mono.woff2": "font/woff2"}
-SIGNALS = ("check", "tests", "again", "merged", "said")
+SIGNALS = ("check", "tests", "again", "merged", "follow_up", "said")
 
 
 def load(path):
@@ -105,7 +105,8 @@ class Check:
             low, high = (100 - edge, 100) if share == 100 else (0, edge)
         return {"share": share, "low": low, "high": high, "decided": decided, "bar": BAR, "decision": decision(share, low, high),
                 "pairs": [[mine, theirs, count] for (mine, theirs), count in sorted(pairs.items())],
-                "items": [{**self.told(one), "mine": one.label, "theirs": given[one.key], "signals": {name: one.signals.get(name) for name in SIGNALS}} for one in self.shown]}
+                "items": [{**self.told(one), "mine": one.label, "theirs": given[one.key], "signals": {name: one.signals.get(name) for name in SIGNALS},
+                           "why": one.why, "quote": one.quote} for one in self.shown]}
 
 
 class Judged:

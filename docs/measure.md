@@ -107,6 +107,10 @@ Each result also carries its trial ledger: how often each build and test ran beh
 and how many of those runs failed before the last one that passed, or all that failed where none passed. A number the
 agent reports stands on that many tries. The report shows the runs and the failures in its Checks run column, and
 `results.json` gives them by program in `trials`, as `{"pytest": {"runs": 5, "failed": 3}}`.
+
+Each result also says why its label is what it is. `result.why`, and `why` in `results.json`, give the step of the
+rule that gave the label under `rule`, and what each signal rests on under its name, as `"check": "pytest passed at
+10:02 after the last write at 10:01."`. The words hold names, counts and times, and no path, command line or message.
 Without an install, `python -m atkit.cli report examples/events` runs the same command.
 
 From Python:
@@ -244,8 +248,9 @@ atkit ui --days 3
 which can take a few minutes. It shows 30 results one at a time, without AtKit's label, and you press
 Kept, Not kept or Cannot tell. Each answer is saved at once in `~/.atkit/labels.json`, so you can stop and
 come back; `--labels` names another file. When every result has an answer, the page shows how often you and AtKit
-agree, with a range, a count for every pair of labels, and each result with both labels and AtKit's signs. It says
-the labels match when the whole range lies at 80% or over, that they do not when it lies under, and otherwise that
+agree, with a range, a count for every pair of labels, and each result with both labels and why AtKit labelled it
+so: each signal in turn, with what it rests on, and the step of the rule that gave the label. Where the judge read
+your words, the words it quoted are shown too. It says the labels match when the whole range lies at 80% or over, that they do not when it lies under, and otherwise that
 it is not clear yet. Done goes back to the experiments, and Ctrl-C where `atkit ui` runs stops the page.
 
 The page is served to your own machine only, at an address that holds a secret, and it loads nothing from anywhere

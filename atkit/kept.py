@@ -52,6 +52,10 @@ class Result:
     # The trial ledger: how often each build or test ran behind the result, as {program: {"runs", "failed"}}, where
     # failed counts the runs that failed before its last pass, or every failed run where none passed.
     trials: dict = field(default_factory=dict)
+    # Why the label is what it is: the step of the rule that gave it, under "rule", and what each signal rests on, as
+    # {name: words}. The words hold names, counts and times, and no path, line or message.
+    why: dict = field(default_factory=dict)
+    quote: str | None = None  # the person's words the judge's answer rests on: AtKit's page shows them, no file keeps them
 
     @property
     def key(self):
@@ -72,6 +76,23 @@ def label(signals):
     if untouched and all(signals[name] == good for name, good in GOOD.items()):
         return "kept"
     return "not clear"
+
+
+def because(signals):
+    """The step of the rule that gave the label, in words: the strong bad signs, or the good ones that are missing."""
+    bad = [words for found, words in ((signals["merged"] == "reverted", "its commit was reverted"), (signals["merged"] == "reworked", "its commit was reworked"),
+                                      (signals["again"] == "rewritten", "most of its lines were taken out again before it was committed"),
+                                      (signals["check"] == "failed", "a test the work broke failed"),
+                                      (signals.get("said") in ("bug fix", "redo", "revert"), f"your next words ask for a {signals.get('said')}")) if found]
+    if bad:
+        return f"Not kept, because {' and '.join(bad)}."
+    if label(signals) == "kept":
+        return "Kept, because a test passed after the last write, no test was weakened, its lines were left alone and its commit was merged as it was."
+    short = [f"{name} {signals[name]}" for name, good in GOOD.items() if signals[name] != good]
+    if signals["again"] != "left alone":
+        short.append(signals["again"] if signals["again"] != "not known" else "nothing names what it wrote, and you " +
+                     {"came": "wrote again", "none": "did not write again"}.get(signals["follow_up"], "may have written again"))
+    return f"Not clear: no strong bad sign, but not every good one: {', '.join(short)}."
 
 
 def short(text):
@@ -139,37 +160,58 @@ def is_check(start):
     return bool(start["check"]) if start.get("check") is not None else start.get("name") in CHECKS
 
 
-def check(events, result, counts=None):
+def clock(moment):
+    """A time as a person reads it in evidence: hours and minutes, on this machine's clock."""
+    return f"{moment.astimezone():%H:%M}"
+
+
+def check(events, result, counts=None, told=None):
     """Checked at the end: did a build or a test pass after the last call that could write? Where a call that may have
     written comes after the last check, nobody knows whether the check saw the work as it was left. A check that failed
     counts against the work only where the same command passed before the work was last written, so that the work broke
     it. One that never passed may have failed before the work began, as a test broken elsewhere or a command run in the
     wrong folder does, and says nothing of the work: the checks before it decide, and with none, nobody knows.
     `events` are those of the result's task. `counts` says of a file whether it is part of the work: a call that names
-    its files and wrote none of the work, only a note beside it, is not the last write."""
+    its files and wrote none of the work, only a note beside it, is not the last write. `told`, a dict, is given what
+    the answer rests on, under "check"."""
+    def said(value, text):
+        if told is not None:
+            told["check"] = text
+        return value
+
     earlier = [event for event in events if event["at"] <= result["at"]]
     ends = {event["id"]: event for event in earlier if event["kind"] == "call_end"}
     calls = [(start, ends[start["id"]]) for start in earlier if start["kind"] == "call_start" and start["id"] in ends]
     # A test run writes caches of its own, so only the other calls say when the work was last written.
     work = [(start, end) for start, end in calls if not is_check(start)]
     if work and all(end.get("wrote") is None for _, end in work):
-        return "not known"  # no call says whether it wrote, so the last write cannot be placed
+        return said("not known", "No call says whether it wrote a file, so the last write cannot be placed.")
     writes = [end["at"] for _, end in work if end.get("wrote") and (counts is None or not end.get("files") or any(map(counts, end["files"])))]
+    last = f" after the last write at {clock(max(writes))}" if writes else ""
     # Where nothing says whether a call wrote, a command or a subagent may have. A tool did not: the ones that write say so.
     unsure = [end["at"] for start, end in work if end.get("wrote") is None and start.get("type") != "tool"]
     checks = [(start, end) for start, end in calls if is_check(start) and (not writes or start["at"] >= max(writes))]
     if not checks:
-        return "none ran"
+        return said("none ran", f"No build or test ran{last}.")
     # ponytail: the same command is the same command line, exactly. Match more loosely if agents vary their lines.
     same = lambda start: start.get("line") or start.get("name")
-    passed = {same(start) for start, end in calls if is_check(start) and not end.get("failed") and writes and end["at"] <= max(writes)}
+    name = lambda start: str(start.get("name") or "A check")
+    passed = {}
+    for start, end in calls:
+        if is_check(start) and not end.get("failed") and writes and end["at"] <= max(writes):
+            passed[same(start)] = end["at"]
     counted = [(start, end) for start, end in checks if not end.get("failed") or same(start) in passed]
+    aside = sorted({name(start) for start, end in checks if (start, end) not in counted})
+    never = f"{', '.join(aside)} failed{last}, but never passed before the work was last written, so it may have failed before the work began."
     if not counted:
-        return "not known"
+        return said("not known", never)
     start, end = max(counted, key=lambda call: call[1]["at"])
+    ran = f"{name(start)} {'failed' if end.get('failed') else 'passed'} at {clock(end['at'])}"
     if any(at > start["at"] for at in unsure):
-        return "not known"
-    return "failed" if end.get("failed") else "passed"
+        return said("not known", f"{ran}, but a command that may have written ran after it.")
+    if end.get("failed"):
+        return said("failed", f"{ran}. The same command passed at {clock(passed[same(start)])}, before the last write at {clock(max(writes))}, so the work broke it.")
+    return said("passed", f"{ran}{last}." + (f" {never}" if aside else ""))
 
 
 def trials(events, after, until):
@@ -308,21 +350,30 @@ def by_path(changes, sign):
     return dict(lines)
 
 
-def tests(repo, commit):
-    """Tests not weakened: did the change remove or skip a test, or remove more assertions than it added in a test file?"""
+def tests(repo, commit, told=None):
+    """Tests not weakened: did the change remove or skip a test, or remove more assertions than it added in a test file?
+    `told`, a dict, is given what the answer rests on, under "tests"."""
+    def said(value, text):
+        if told is not None:
+            told["tests"] = text
+        return value
+
     failed, deleted = git(repo, "show", "--format=", "--diff-filter=D", "--name-only", commit)
     if failed:
-        return "not known"
+        return said("not known", f"Commit {commit[:10]} cannot be read.")
     if any(TEST_PATH.search(path) for path in deleted.splitlines()):
-        return "weakened"
+        return said("weakened", f"Commit {commit[:10]} deletes a test file.")
     balance = defaultdict(int)
     for path, sign, text in changed(repo, commit):
         if TEST_PATH.search(path):
             if sign == "+" and SKIPS.search(text):
-                return "weakened"
+                return said("weakened", f"Commit {commit[:10]} marks a test to be skipped.")
             if ASSERTS.search(text):
                 balance[path] += 1 if sign == "+" else -1
-    return "weakened" if any(count < 0 for count in balance.values()) else "not weakened"
+    fewer = sum(1 for count in balance.values() if count < 0)
+    if fewer:
+        return said("weakened", f"Commit {commit[:10]} takes out more assertions than it adds in {fewer} test {'file' if fewer == 1 else 'files'}.")
+    return said("not weakened", f"Commit {commit[:10]} deletes no test, skips none, and keeps the assertions of the tests it changes.")
 
 
 FOUND = re.compile(rb"[0-9a-f]{40,64} (\w+) (\d+)")  # what git cat-file prints before an object it has
@@ -422,19 +473,26 @@ def arrived(repo, main, since, lines, sketches=None, base=None):
     return next((one for one in ([] if failed else commits.split()[::-1][:LOOK]) if (missing(repo, one, lines, sketches, old) or 0) <= 1 - HOLDS), None)
 
 
-def merged(repo, commit, main=None, lines=None, found=False, sketches=None):
+def merged(repo, commit, main=None, lines=None, found=False, sketches=None, told=None):
     """Merged as it was: did the commit reach the main branch as it was? Without `main`, the repository's own
     default branch is used. `lines` are the lines the result wrote, when its calls named them, and `sketches` their
-    sketches; `found` says that the commit is one a person made of the agent's work."""
+    sketches; `found` says that the commit is one a person made of the agent's work. `told`, a dict, is given what the
+    answer rests on, under "merged"."""
+    def said(value, text):
+        if told is not None:
+            told["merged"] = text
+        return value
+
     main = main or default_branch(str(repo))
     failed, name = git(repo, "rev-parse", "--verify", "--quiet", commit + "^{commit}")
     lost, tip = git(repo, "rev-parse", "--verify", "--quiet", main) if main else (1, "")
     if failed or lost:
-        return "not known"
+        return said("not known", f"Commit {commit[:10]} cannot be read." if failed else "The repository has no main branch to reach.")
     name = name.strip()
+    short = name[:10]
     # The message git writes for a revert names the commit. A revert made by hand is found by its lines, below.
     if git(repo, "log", main, "--format=%H", "--fixed-strings", f"--grep=This reverts commit {name}")[1].strip():
-        return "reverted"
+        return said("reverted", f"A commit on {main} says it reverts {short}.")
     if lines:
         # The work's lines in a file its commit leaves out are not in it to be redone: a piece of the work committed
         # apart, or a scratch file nobody commits.
@@ -445,21 +503,28 @@ def merged(repo, commit, main=None, lines=None, found=False, sketches=None):
     wanted = lines or by_path(own, "+")
     sketches = sketched(own) if own is not None else sketches or {}
     # A person committed the agent's work: did the agent's own lines get into that commit?
-    if found and lines and (missing(repo, name, lines, sketches) or 0) > REWORKED:
-        landed = "reworked"
+    share = (missing(repo, name, lines, sketches) or 0) if found and lines else 0
+    if share > REWORKED:
+        landed, how = "reworked", f"{float(share):.0%} of its lines, in the files {short} holds, are not in it."
     elif git(repo, "merge-base", "--is-ancestor", name, main)[0] == 0:
-        landed = "merged as it was"
+        landed, how = "merged as it was", f"{short} is on {main}."
     # A rebase or a cherry-pick gives the change a new name on the main branch; git cherry finds it by its patch.
     elif git(repo, "cherry", main, name, name + "^")[1].startswith("-"):
-        landed = "merged as it was"
+        landed, how = "merged as it was", f"A copy of {short} with the same change is on {main}."
     else:
         # A squash merge, or a merge that changed the work, leaves no commit to find on the main branch. So the lines
         # are looked for there, in the branch as it stood when the work arrived: a change made after that is new work.
         there = arrived(repo, main, committed(repo, name), wanted, sketches, name + "^")
         if there is None:
-            return "not merged yet"
-        landed = "reworked" if (missing(repo, there, wanted, sketches) or 0) > REWORKED else "merged as it was"
-    return undone(repo, tip.strip(), name, wanted, sketches, own) or landed
+            return said("not merged yet", f"Neither {short} nor its lines have reached {main}.")
+        share = missing(repo, there, wanted, sketches) or 0
+        landed = "reworked" if share > REWORKED else "merged as it was"
+        how = f"Its lines reached {main} in {there[:10]}, without {float(share):.0%} of them."
+    undid = undone(repo, tip.strip(), name, wanted, sketches, own)
+    if undid:
+        return said(undid[0], f"{how} Then {undid[1][:10]}, within a week, " + ("takes most of them out and puts back what they replaced."
+                                                                                if undid[0] == "reverted" else "takes most of them out and puts other lines in their place."))
+    return said(landed, how)
 
 
 @lru_cache(maxsize=256)
@@ -482,8 +547,8 @@ def undone(repo, tip, commit, lines, sketches, own=None):
     A revert is about the work. Lines it puts in again anywhere were moved, a file it renamed was not taken out, and a
     line it edited a little is still there. And most of what it takes out was added by the work's commit: a commit that
     clears away far more, such as a part of the product, is new work. `tip` is the main branch's commit, `sketches`
-    the lines' sketches, and `own` the work commit's changes where they were read already. None when no commit undid
-    the work.
+    the lines' sketches, and `own` the work commit's changes where they were read already. The answer, with the commit
+    that undid the work, or None when no commit did.
     ponytail: a removal after WINDOW reads as new work; why lines went is for a judge of the words."""
     names = {inside(repo, path): found for path, found in lines.items()}
     names.pop(None, None)
@@ -514,9 +579,9 @@ def undone(repo, tip, commit, lines, sketches, own=None):
             continue
         if took:
             if sum(len(found & back.get(path, set())) for path, found in took.items()) * 2 > sum(map(len, took.values())):
-                return "reverted"
+                return "reverted", name
         else:
-            return "reverted" if sum(len(back.get(path, ())) for path in names) < taken * HOLDS else "replaced"
+            return ("reverted" if sum(len(back.get(path, ())) for path in names) < taken * HOLDS else "replaced"), name
     return None
 
 
@@ -636,19 +701,30 @@ def results(events, repo=None, main=None):
             # Work is accepted when it is committed. What is changed after that is new work, so the result's lines and
             # files are followed up to its commit, and to the end of the task where it has none.
             until = committed(where, commit) if readable else None
+            told = {"commit": (f"AtKit found {commit[:10]}, the commit that holds the most of its lines." if found else f"The agent named {commit[:10]}.")
+                      if readable else "No commit holds it that AtKit can find." if where else "No repository holds what it wrote."}
             # Work often goes on in steps on the same files, so the lines are followed where they are known.
+            whole = sum(map(len, lines.values()))
             if lines:
-                again = "rewritten" if rewritten(own, result["at"], lines, until, sketches) > REWORKED else "left alone"
+                gone = rewritten(own, result["at"], lines, until, sketches)
+                again = "rewritten" if gone > REWORKED else "left alone"
+                told["again"] = f"{round(gone * whole)} of its {whole} lines were taken out again later" + (" before it was committed." if until else " in the task.")
             elif files is not None:
                 later = any(event["kind"] == "call_end" and result["at"] < event["at"] and (until is None or event["at"] <= until) and files & set(event.get("files") or ())
                             for event in own)
                 again = "changed again" if later else "left alone"
+                told["again"] = "A later call wrote one of its files again." if later else "No later call wrote its files."
             else:
                 again = "not known"
-            signals = {"check": check(own, result, counts), "tests": tests(where, commit) if readable else "not known", "again": again,
-                       "merged": merged(where, commit, main, lines, bool(found), sketches) if readable else "not known", "follow_up": follow_up(own, result)}
+                told["again"] = "No call names the lines or the files it wrote."
+            signals = {"check": check(own, result, counts, told), "tests": tests(where, commit, told) if readable else "not known", "again": again,
+                       "merged": merged(where, commit, main, lines, bool(found), sketches, told) if readable else "not known", "follow_up": follow_up(own, result)}
+            if not readable:
+                told["tests"] = told["merged"] = "With no commit there is nothing to read."
+            if again == "not known":
+                told["follow_up"] = {"came": "You wrote again after it.", "none": "You did not write again after it."}.get(signals["follow_up"], "The log keeps no messages.")
             yield Result(task, result["turn"], result["at"], commit, signals, label(signals), bool(result.get("implied")), bool(found and commit),
-                         tuple(sorted(set(files or ()) | set(lines))), where, trials(own, since, result["at"]))
+                         tuple(sorted(set(files or ()) | set(lines))), where, trials(own, since, result["at"]), {"rule": because(signals), **told})
 
 
 def share(results):
