@@ -388,6 +388,16 @@ class TestRepository(unittest.TestCase):
         (one,) = atkit.results(self.named(*LINES[:3]), repo=self.repo)
         self.assertEqual((one.commit, one.found), (None, False))
 
+    def test_a_later_commit_that_holds_only_the_lines_as_they_were_before_the_work_is_not_its_commit(self):
+        # The agent edits each line a little and nobody commits it. Someone else's later change to the file still holds
+        # the lines as they were, as near the agent's as they ever were: they say nothing of the work.
+        self.commit("the lines as they were", {"app.py": "\n".join(LINES[:3]) + "\n"}, date="2025-12-31T00:00:00+00:00")
+        events = self.named(*EDITED[:3])
+        events[2]["sketches"] = {kept.fingerprint(line): kept.sketch(line) for line in EDITED[:3]}
+        self.commit("someone else adds a line", {"app.py": "\n".join(LINES[:3]) + "\nan unrelated line here\n"}, date="2026-01-01T01:00:00+00:00")
+        (one,) = atkit.results(events, repo=self.repo)
+        self.assertEqual((one.commit, one.found), (None, False))
+
     def test_the_files_of_a_commit_are_read_in_one_go(self):
         name = self.commit("files", {"a b.py": "one\ntwo\n", "dir/c.py": "three\n", "d.py": "caf\u00e9\n"})
         texts = kept.blobs(self.repo, name, ["gone.py", "a b.py", "dir", "dir/c.py", "d.py"])
@@ -531,6 +541,18 @@ class TestRepository(unittest.TestCase):
         self.assertEqual(kept.merged(self.repo, name), "merged as it was")
         # The branch is read as it stood when the work arrived. What is rewritten there later is new work.
         self.commit("half of it rewritten later", {"app.py": "\n".join(LINES[:2]) + "\nsomething else here\nand another line\n"})
+        self.assertEqual(kept.merged(self.repo, name), "merged as it was")
+
+    def test_a_later_change_to_lines_the_work_edited_is_not_where_it_arrived(self):
+        self.commit("four lines", {"app.py": "\n".join(LINES) + "\n"})
+        name = self.work("each edited a little", {"app.py": "\n".join(EDITED) + "\n"})
+        moved = self.work("the same lines in another order", {"app.py": "\n".join(LINES[::-1]) + "\n"})
+        # The main branch still holds the lines as they were, as near the work's as they ever were.
+        self.commit("another change to the file", {"app.py": "\n".join(LINES) + "\nan unrelated line here\n"})
+        self.assertEqual(kept.merged(self.repo, name), "not merged yet")
+        # Lines the work only moved were there before it, and every later version of the file holds them.
+        self.assertEqual(kept.merged(self.repo, moved), "not merged yet")
+        self.commit("squashed", {"app.py": "\n".join(EDITED) + "\nan unrelated line here\n"})
         self.assertEqual(kept.merged(self.repo, name), "merged as it was")
 
     def test_a_squash_merge_that_changed_the_work_is_reworked(self):

@@ -319,23 +319,35 @@ def blobs(repo, revision, names):
     return texts
 
 
-def missing(repo, revision, lines, sketches=None):
+def missing(repo, revision, lines, sketches=None, old=None):
     """The share of these lines, {path: fingerprints}, that the files of a commit do not hold. A file that is gone has
     lost all its lines. A line edited a little is still held: where `sketches`, {fingerprint: sketch}, has a line's
-    sketch, a line of the file near it holds it. None when none of the lines lies in the repository."""
+    sketch, a line of the file near it holds it, unless `old`, {path: fingerprints}, says the file held that line
+    before the work. None when none of the lines lies in the repository."""
     total = gone = 0
-    named = [(name, wanted) for name, wanted in ((inside(repo, path), wanted) for path, wanted in lines.items()) if name is not None and wanted]
-    texts = blobs(repo, revision, {name for name, _ in named})
-    for name, wanted in named:
+    named = [(path, name, wanted) for path, name, wanted in ((path, inside(repo, path), wanted) for path, wanted in lines.items()) if name is not None and wanted]
+    texts = blobs(repo, revision, {name for _, name, _ in named})
+    for path, name, wanted in named:
         text = texts.get(name)
         total += len(wanted)
         lost = wanted if text is None else wanted - prints(text)
         if lost and text is not None and sketches:
             # The file's lines that are none of the wanted ones may be them edited a little.
-            others = {place: sketch(line) for place, line in enumerate(text.split("\n")) if sketch(line) and fingerprint(line) not in wanted}
+            before = (old or {}).get(path, ())
+            others = {place: sketch(line) for place, line in enumerate(text.split("\n")) if sketch(line) and fingerprint(line) not in wanted and fingerprint(line) not in before}
             lost -= twins(lost, sketches, others).keys()
         gone += len(lost)
     return Fraction(gone, total) if total else None
+
+
+def new(repo, base, lines):
+    """The ones of these lines, {path: fingerprints}, that the files did not hold at a commit from before the work, and
+    what those files held then. Only new lines tell where the work went: a line it moved, or the line it edited a
+    little, is held as it was by every later version of the file."""
+    named = {path: inside(repo, path) for path in lines}
+    texts = blobs(repo, base, {name for name in named.values() if name is not None})
+    old = {path: prints(texts.get(name, "")) for path, name in named.items() if name is not None}
+    return {path: fresh for path, wanted in lines.items() if path in old and (fresh := set(wanted) - old[path])}, old
 
 
 @lru_cache(maxsize=None)
@@ -370,13 +382,15 @@ def made(repo, commit):
     return datetime.fromtimestamp(int(seconds), timezone.utc)
 
 
-def arrived(repo, main, since, lines, sketches=None):
+def arrived(repo, main, since, lines, sketches=None, base=None):
     """The commit with which a piece of work reached the main branch when no commit of that name is there, as after a
     squash merge: the first one on the branch, made at `since` or later, that touches the work's files and holds the
-    work (HOLDS of its lines). None when there is none yet. ponytail: the first LOOK commits are looked at."""
+    work: HOLDS of its lines that are new since `base`, a commit from before it. None when there is none yet.
+    ponytail: the first LOOK commits are looked at."""
+    lines, old = new(repo, base, lines) if base else (lines, None)
     names = sorted(name for name in (inside(repo, path) for path in lines) if name is not None)
     failed, commits = git(repo, "log", main, "--format=%H", f"--since={since.isoformat()}", "--", *names) if names and since else (1, "")
-    return next((one for one in ([] if failed else commits.split()[::-1][:LOOK]) if (missing(repo, one, lines, sketches) or 0) <= 1 - HOLDS), None)
+    return next((one for one in ([] if failed else commits.split()[::-1][:LOOK]) if (missing(repo, one, lines, sketches, old) or 0) <= 1 - HOLDS), None)
 
 
 def merged(repo, commit, main=None, lines=None, found=False, sketches=None):
@@ -407,7 +421,7 @@ def merged(repo, commit, main=None, lines=None, found=False, sketches=None):
     else:
         # A squash merge, or a merge that changed the work, leaves no commit to find on the main branch. So the lines
         # are looked for there, in the branch as it stood when the work arrived: a change made after that is new work.
-        there = arrived(repo, main, committed(repo, name), wanted, sketches)
+        there = arrived(repo, main, committed(repo, name), wanted, sketches, name + "^")
         if there is None:
             return "not merged yet"
         landed = "reworked" if (missing(repo, there, wanted, sketches) or 0) > REWORKED else "merged as it was"
@@ -518,11 +532,19 @@ def later_commit(repo, files, start, at, lines=None, sketches=None):
     that hold as many. A person often commits the work after the result, and an agent can commit it during the work
     without printing the commit's name, as `git commit -q` does. Work is often committed in pieces, and a commit of
     another piece, or of another change to one of the files, can come first. One that holds less than HOLDS of the
-    lines does not hold the work, and where none holds more there is none. Where the lines are not known, it is the
-    first."""
+    lines does not hold the work, and where none holds more there is none. Only lines that are new since the work began
+    count, and where there are none there is no commit. Where the lines are not known, it is the first."""
     names = sorted(name for name in (inside(repo, path) for path in files) if name is not None)
     if not names:
         return None
+    old = None
+    if lines:
+        # The repository as the work began: the last commit made before it, on the branch checked out now.
+        failed, base = git(repo, "rev-list", "-1", "--first-parent", f"--before={start.isoformat()}", "HEAD")
+        if not failed and base.strip():
+            lines, old = new(repo, base.strip(), lines)
+            if not lines:
+                return None
     # ponytail: one search of the history for each result. Search once for each repository when reports get slow.
     failed, commits = git(repo, "log", "--all", "--format=%H", f"--since={start.isoformat()}", f"--until={(at + WINDOW).isoformat()}", "--", *names)
     candidates = [] if failed else commits.split()[::-1][:LOOK]  # git lists the newest first
@@ -530,7 +552,7 @@ def later_commit(repo, files, start, at, lines=None, sketches=None):
         return candidates[0] if candidates else None
     best = None
     for one in candidates:
-        gone = missing(repo, one, lines, sketches) or 0
+        gone = missing(repo, one, lines, sketches, old) or 0
         if best is None or gone < best[0]:
             best = (gone, one)
         if not gone:

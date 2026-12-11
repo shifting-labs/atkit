@@ -187,7 +187,9 @@ The agent seldom commits its own work: a person commits it later. An agent that 
 name, as `git commit -q` does. So a call that wrote may name its `files` and the lines it `added` and `removed`, and
 a result with no commit is tied to the commit that holds the most of its lines, among the first ten that touch those
 files, made from the start of its work to seven days after it. Work is often committed in pieces, so the first such
-commit may hold only a part, and one that holds less than a third of the lines does not hold the work. The report
+commit may hold only a part, and one that holds less than a third of the lines does not hold the work. Only lines
+the files did not hold as the work began count, here and where a squash merge is looked for on the main branch: a line
+the agent moved, or the line it edited a little, is held as it was by every later version of the file. The report
 counts such commits apart, because a found commit can hold more than the agent's work.
 
 Work often goes on in steps on the same files, so AtKit follows the lines and not the files. A line is known by a
@@ -280,7 +282,8 @@ In a copy of the source, `examples/label_by_hand.py` is a small host of its own,
   names no line.
 - A tool that writes a file or runs a command without saying so, and a Git hook that edits files, are not seen.
 - A commit the agent made itself is named only when the command that made it starts with `git` and prints the
-  commit's name. Any other is found by the lines it holds, as a person's commit is.
+  commit's name. Any other is found by the lines it holds, as a person's commit is, and work that only moved lines
+  has none to find it by.
 - An agent that tries things out in files it does not mean to keep, as a code review can, writes work as far as AtKit
   can tell.
 - Where several turns of work are committed together, a later turn that changes an earlier one's lines for a new
