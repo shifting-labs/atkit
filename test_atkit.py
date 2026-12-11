@@ -24,7 +24,7 @@ import urllib.error
 import urllib.request
 
 import atkit
-from atkit import claude_code, cli, codex, events, experiments, guard, judge, kept, lanes, marking, out, page, recipes, runs, scoring, sources, stages, tasks, writer
+from atkit import change, claude_code, cli, codex, events, experiments, guard, judge, kept, lanes, marking, out, page, recipes, runs, scoring, sources, stages, tasks, writer
 
 # No test reads this machine's own Codex logs or AtKit's own folder: a test that wants some makes its own.
 os.environ["CODEX_HOME"] = str(Path(__file__).with_name("no codex here"))
@@ -1629,6 +1629,69 @@ class TestCodex(unittest.TestCase):
         one = kept.fingerprint
         fields = codex.edits({"new.py": {"type": "add", "content": "\n".join(LINES[:2])}, "old.py": {"type": "delete", "content": LINES[2]}})
         self.assertEqual((fields["files"], fields["added"], fields["removed"]), (["new.py", "old.py"], {"new.py": sorted(map(one, LINES[:2]))}, {"old.py": [one(LINES[2])]}))
+
+
+class TestChange(unittest.TestCase):
+    def work(self, version, start, label, messages, tasks=6, model="model-a", provider="anthropic"):
+        """Events and results of a few tasks of one turn each, run by one harness version."""
+        made, results = [], []
+        for n in range(tasks):
+            task, begin = f"{version}-{start}-{n}", at(start + 10 * n)
+            made += [{"kind": "turn_start", "task": task, "turn": 1, "at": begin, "harness_version": version, "provider": provider},
+                     {"kind": "usage", "task": task, "turn": 1, "at": begin, "model": model, "input": 100, "output": 10},
+                     *({"kind": "message", "task": task, "turn": 1, "at": begin, "mode": "start"} for _ in range(messages)),
+                     {"kind": "call_end", "task": task, "turn": 1, "at": begin, "id": "c", "failed": False},
+                     {"kind": "turn_end", "task": task, "turn": 1, "at": begin, "outcome": "completed"}]
+            results.append(kept.Result(task, 1, begin, None, {}, label))
+        return made, results
+
+    def checked(self, *parts, when=None):
+        turns = change.Turns()
+        for made, _ in parts:
+            for event in made:
+                turns.add(event)
+        return turns, change.check(turns.turns(), [one for _, results in parts for one in results], when)
+
+    def test_a_new_harness_version_is_a_change_and_each_number_gets_its_verdict(self):
+        turns, (found,) = self.checked(self.work("1.0", 0, "not kept", 1), self.work("1.1", 1000, "kept", 3))
+        self.assertEqual((found["field"], found["value"], found["at"], found["groups"], found["tasks"]), ("harness_version", "1.1", at(1000), 1, {"before": 6, "since": 6}))
+        numbers = found["numbers"]
+        self.assertEqual({name: row["verdict"] for name, row in numbers.items()},
+                         {"kept share": "helped", "turns completed": "not clear", "messages per task": "worse", "calls that failed": "not clear",
+                          "tokens per kept result": "not clear"})
+        self.assertEqual((numbers["kept share"]["before"], numbers["kept share"]["since"], numbers["messages per task"]["change"]), (0.0, 100.0, 2.0))
+        self.assertIsNone(numbers["tokens per kept result"]["before"])  # nothing was kept before
+        # A value seen from the start is no change, and a model named <synthetic> is no model.
+        self.assertEqual([one[:2] + one[3:] for one in change.changes(turns.turns())], [("harness_version", "1.1", "anthropic")])
+        self.assertFalse(change.real("<synthetic>"))
+
+    def test_groups_too_small_or_on_one_side_compare_nothing(self):
+        _, (found,) = self.checked(self.work("1.0", 0, "kept", 1, tasks=2), self.work("1.1", 1000, "kept", 1))
+        self.assertEqual((found["groups"], {row["verdict"] for row in found["numbers"].values()}), (0, {"not clear"}))
+        # A model change is compared by effort alone: grouped by the model too, no group would be on both sides.
+        _, found = self.checked(self.work("1.0", 0, "kept", 1, model="model-a"), self.work("1.0", 1000, "kept", 1, model="model-b"))
+        self.assertEqual([(one["field"], one["value"], one["groups"]) for one in found], [("model", "model-b", 1)])
+        # Another agent's new version is not read in this agent's work, and a change that compares nothing is said in one line.
+        _, found = self.checked(self.work("1.0", 0, "kept", 1), self.work("1.0", 1000, "kept", 1), self.work("0.9", 500, "kept", 1, model="model-o", provider="openai"))
+        self.assertEqual([(one["field"], one["value"], one["groups"]) for one in found], [("model", "model-o", 0), ("harness_version", "0.9", 0)])
+        self.assertIn("2 more changes not compared: no model and effort ran 3 tasks or more on both sides of them", cli.changed(found))
+
+    def test_the_check_names_a_day_and_fails_a_ci_job_when_a_number_is_worse(self):
+        _, (found,) = self.checked(self.work("1.0", 0, "kept", 1), self.work("1.0", 1000, "kept", 3), when=at(500))
+        self.assertEqual((found["field"], found["numbers"]["messages per task"]["verdict"]), (None, "worse"))
+        text = cli.changed([found])
+        self.assertIn("Your change on 2026-01-01 00:08 UTC", text)
+        self.assertRegex(text, r"messages per task +1\.0 +3\.0 +\+2\.0 +\+2\.0 to \+2\.0 +worse")
+        self.assertIn("1 number is clearly worse", text)
+        with tempfile.TemporaryDirectory() as folder:
+            made = self.work("1.0", 0, "kept", 1)[0] + self.work("1.0", 1000, "kept", 3)[0]
+            for task in {one["task"] for one in made}:
+                lines = [{"format": "atkit", "version": 1}] + [{**one, "at": one["at"].isoformat()} for one in made if one["task"] == task]
+                (Path(folder) / f"{task}.jsonl").write_text("".join(json.dumps(one) + "\n" for one in lines))
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertEqual(cli.main(["check", folder, "--since", "2026-01-01T00:08:00"]), 1)
+                self.assertEqual(cli.main(["check", folder]), 0)
+            self.assertIn("No change in the events: name the day of one with --since.", said.getvalue())
 
 
 class TestGuard(unittest.TestCase):

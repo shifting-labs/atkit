@@ -13,7 +13,7 @@ from pathlib import Path
 import signal
 import sys
 
-from atkit import events, experiments, guard, judge, kept, lanes, out, page, sources, stages, tally
+from atkit import change, events, experiments, guard, judge, kept, lanes, out, page, sources, stages, tally
 
 LABELS = ("kept", "not kept", "not clear")
 MOST = 12  # the programs and tools shown, the most runs first, and the stuck work shown, the longest stuck first
@@ -75,6 +75,53 @@ def report(results, others=None, called=None, standing=(), now=None):
     if others:
         lines += ["", "Events of kinds AtKit does not read: " + ", ".join(f"{kind} {count}" for kind, count in sorted(others.items()))]
     return "\n".join(lines)
+
+
+def changed(made):
+    """The change check as text: for each change, its five numbers before and since, the change with its range, and the
+    verdict."""
+    names = {"model": "model", "effort": "effort", "setup": "setup", "harness_version": "harness version"}
+    lines, apart = ["AtKit check"], [one for one in made if not one["groups"]]
+    for one in made:
+        when = one["at"].astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M")
+        if not one["groups"] and one["field"] is not None:
+            continue  # said together below
+        lines += ["", f"Your change on {when} UTC" if one["field"] is None else f"{names[one['field']]} {one['value']}, first seen {when} UTC"]
+        if not one["groups"]:
+            lines.append(f"  not clear: no model and effort ran {change.FEWEST} tasks or more on both sides")
+            continue
+        lines.append(f"  compared on {one['groups']} {'group' if one['groups'] == 1 else 'groups'} of model and effort: {one['tasks']['before']} tasks before, {one['tasks']['since']} since")
+        rows = [("Number", "Before", "Since", "Change", "Range", "Verdict")]
+        for name, _, _, _, scale in change.NUMBERS:
+            row = one["numbers"][name]
+            unit = "%" if scale == 100 else ""
+            def shown_(number, sign=""):
+                if number is None:
+                    return ""
+                if scale == 100:
+                    return f"{round(number):{sign},}{unit}"  # round() gives a whole number, so a tiny fall is 0 and not -0
+                for least, mark, unit_size, digits in ((1e6, "M", 1e6, 1), (1e4, "k", 1e3, 0), (10, "", 1, 0), (0, "", 1, 1)):
+                    if abs(number) >= least:
+                        return f"{round(number / unit_size, digits) + 0.0:{sign},.{digits}f}{mark}"
+            spread = "" if row["low"] is None else f"{shown_(row['low'], '+')} to {shown_(row['high'], '+')}"
+            rows.append((name, shown_(row["before"]), shown_(row["since"]), shown_(row["change"], "+"), spread, row["verdict"]))
+        widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]))]
+        lines += ["  " + "  ".join([row[0].ljust(widths[0]), *(cell.rjust(width) for cell, width in zip(row[1:5], widths[1:5])), row[5]]) for row in rows]
+    if [one for one in apart if one["field"] is not None]:
+        count = len([one for one in apart if one["field"] is not None])
+        lines += ["", f"{count} more {'change' if count == 1 else 'changes'} not compared: no model and effort ran {change.FEWEST} tasks or more on both sides of "
+                      f"{'it' if count == 1 else 'them'}"]
+    worse = [(one, name) for one in made for name, row in one["numbers"].items() if row["verdict"] == "worse"]
+    if worse:
+        lines += ["", f"{len(worse)} {'number is' if len(worse) == 1 else 'numbers are'} clearly worse. Chance alone flags one in forty numbers as worse, so take a "
+                      "single flag as a lead, and the same flag in the next check as a finding."]
+    return "\n".join(lines)
+
+
+def day(text):
+    """A day as a person writes it, as the moment it starts in UTC."""
+    found = datetime.fromisoformat(text)
+    return found if found.tzinfo else found.replace(tzinfo=timezone.utc)
 
 
 def tried(ledger):
@@ -237,6 +284,9 @@ def main(argv=None):
     shared.add_argument("--main", help="The branch a result has to reach (default: the repository's own default branch)")
     shared.add_argument("--judge", action="store_true", help="Also let a model read your next words after each result the lines leave open. "
                         "Those words go to the maker of the lane that reads them")
+    checking = commands.add_parser("check", parents=[shared], help="Say whether a change helped: a new model, effort, setup or harness version, "
+                                   "or a day you name. Ends with exit code 1 when a number is clearly worse")
+    checking.add_argument("--since", type=day, help="The day of a change of your own, such as 2026-11-01 (default: each change the events show)")
     reporting = commands.add_parser("report", parents=[shared], help="Label every result the agent called ready, and count the labels")
     reporting.add_argument("--stuck", type=float, default=stages.STUCK.days, help="The days in one stage after which work counts as stuck (default: %(default)s)")
     reporting.add_argument("--out", type=Path, nargs="?", const=False,
@@ -337,6 +387,23 @@ def main(argv=None):
         parser.error(str(wrong))
     if not anything:
         parser.error(f"found no agent logs: no Claude Code or Codex sessions, and no events in {shown(sources.inbox())}. Name a folder of events: atkit {args.command} FOLDER")
+    if args.command == "check":
+        try:
+            turns, makers = change.Turns(), {}
+
+            def noted(stream):
+                """The same events, with each turn and the maker of each task's agent noted on the way past."""
+                for event in stream:
+                    turns.add(event)
+                    if event["kind"] == "turn_start" and event.get("provider"):
+                        makers.setdefault(event["task"], event["provider"])
+                    yield event
+            results = list(kept.results(noted(events.read(args.events) if args.events else sources.read(args.days)), args.repo, args.main))
+            made = change.check(turns.turns(), judged(results, makers) if args.judge else results, args.since)
+            print(changed(made) if made else "AtKit check\n\nNo change in the events: name the day of one with --since.")
+        except (ValueError, OSError) as wrong:
+            parser.error(str(wrong))
+        return 1 if any(row["verdict"] == "worse" for one in made for row in one["numbers"].values()) else 0
     if args.command == "guard":
         try:
             paths = args.policy or [path for path in [guard.claude_settings()] if path.is_file()]
