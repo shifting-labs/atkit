@@ -97,6 +97,13 @@ A `result` with `ready` false ends nothing. The work goes on, and is a part of t
 A `call_start` may say whether it is a build or a test, with `"check": true` or `false`. Where it says nothing, the
 program's name decides.
 
+A command's `call_start` may give its whole `line`, for `atkit guard` to replay a policy on. The line stays in the
+events on the machine: no report prints it. An `ask` with an `id` and `what` (command, file or other) says the agent
+asked the person to allow something, and an `answer` with the same `id` says how it was settled: `allowed`, `denied`
+or `ran out`. Give an ask the `id` of the call it was about, and say on that call's `call_end` with `asked` whether the
+person was asked. Where no `call_end` says, Guard does not know how many asks there were, and does not count them as
+none.
+
 The fingerprint of a line is made the same way in every language:
 
 1. A line ends at a line feed (`\n`) and at nothing else.

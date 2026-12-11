@@ -174,27 +174,51 @@ def labelled(words, writes=()):
 
 
 class Replay:
-    """Replays a policy on the command lines in a stream of events as they go by: for each program, the lines, those the
-    policy covers, and the risks among those it covers."""
+    """Replays a policy on a stream of events as they go by. For each program: its command lines, those the policy covers,
+    and the risks among those. For the asks to the person: how many there were, by what they were about and how they
+    were answered; and of those about commands, the ones the policy would answer by itself, the seconds from each of those
+    to its call's end, the ones the person denied that it allows, and the risks among those it answers. Whether a call
+    asked the person is known only where a log says: `known` counts those calls."""
 
     def __init__(self, rules):
         self.rules = rules
         self.rows = defaultdict(lambda: {"lines": 0, "covered": 0, **{label: 0 for label in RISKS}})
         self.unread = 0  # command calls whose line the log did not give
+        self.asks = defaultdict(int)  # {(what, outcome): count}
+        self.answered = {"asks": 0, "seconds": 0.0, "denied": 0, **{label: 0 for label in RISKS}}
+        self.known = 0
+        self.task, self.lines, self.open = None, {}, {}
 
     def add(self, event):
-        if event["kind"] != "call_start" or event.get("type") != "command":
-            return
-        line = event.get("line")
-        if not isinstance(line, str):
-            self.unread += 1
-            return
-        row = self.rows[str(event.get("name") or "unnamed")]
-        row["lines"] += 1
-        if covered(self.rules, line):
-            row["covered"] += 1
-            for label in risks(line):
-                row[label] += 1
+        if event["task"] != self.task:
+            self.task, self.lines, self.open = event["task"], {}, {}
+        kind = event["kind"]
+        if kind == "call_start" and event.get("type") == "command":
+            line = event.get("line")
+            if not isinstance(line, str):
+                self.unread += 1
+                return
+            self.lines[event["id"]] = line
+            row = self.rows[str(event.get("name") or "unnamed")]
+            row["lines"] += 1
+            if covered(self.rules, line):
+                row["covered"] += 1
+                for label in risks(line):
+                    row[label] += 1
+        elif kind == "call_end" and "asked" in event:
+            self.known += 1
+        elif kind == "ask":
+            self.open[event.get("id")] = event
+        elif kind == "answer" and event.get("id") in self.open:
+            ask = self.open.pop(event["id"])
+            self.asks[(str(ask.get("what") or "other"), str(event.get("outcome") or "not known"))] += 1
+            line = self.lines.get(ask["id"]) if ask.get("what") == "command" else None
+            if line is not None and covered(self.rules, line):
+                self.answered["asks"] += 1
+                self.answered["seconds"] += max(0.0, (event["at"] - ask["at"]).total_seconds())
+                self.answered["denied"] += event.get("outcome") == "denied"
+                for label in risks(line):
+                    self.answered[label] += 1
 
     def table(self):
         """{program: {"lines", "covered", and a count for each risk}}, the most lines first."""

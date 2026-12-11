@@ -1245,6 +1245,17 @@ class TestClaudeCode(unittest.TestCase):
         # A command's whole line stays in the events on this machine, for Guard to read; a tool has none.
         self.assertEqual({event["name"]: event.get("line") for event in events if event["kind"] == "call_start"}, {"rg": "rg needle src", "lookup": None, "sed": "sed -i s/a/b/ f"})
 
+    def test_an_ask_to_the_person_and_their_answer_come_from_who_decided_each_call(self):
+        person = {"permissionDecision": {"decision": "accept", "source": "user_temporary", "grantScope": "once"}}
+        events = self.read(prompt(0), use(1, "a", "Bash", command="git push"), {**back(31, "a"), **person},
+                           use(32, "b", "Edit", file_path="x"), {**back(40, "b", error=True), "toolDenialKind": "user-rejected"},
+                           use(41, "c", "Bash", command="ls"), {**back(42, "c"), "permissionDecision": {"decision": "accept", "source": "config", "reasonType": "rule"}},
+                           use(43, "d", "Bash", command="pwd"), back(44, "d"), use(46, "e", "AskUserQuestion"), {**back(50, "e"), **person}, done(51))
+        self.assertEqual([(one["kind"], one["id"], one.get("what") or one.get("outcome"), one["at"].second) for one in events if one["kind"] in ("ask", "answer")],
+                         [("ask", "a", "command", 1), ("answer", "a", "allowed", 31), ("ask", "b", "file", 32), ("answer", "b", "denied", 40)])
+        # A call whose log does not say who decided is not known to have asked or not.
+        self.assertEqual({one["id"]: one.get("asked") for one in events if one["kind"] == "call_end"}, {"a": True, "b": True, "c": False, "d": None, "e": False})
+
     def test_the_program_of_a_command_line(self):
         for command, name in (("cd /x && FOO=1 uv run pytest -q", "uv"), ("/usr/bin/git status", "git"), ("env A=1 make test", "make"), ("echo 'unbalanced", "echo"), ("", "unnamed"),
                               ("cd /x; ls -la", "ls"), ("cd /x\ngit log", "git"), ("cd /a && cd b && rg x", "rg"), ("cd /x", "cd"),
@@ -1647,6 +1658,32 @@ class TestGuard(unittest.TestCase):
                             ("xargs rm < list", {"runs another command", "deletes"}), ("bash -c 'ls'", {"runs another command"}), ("echo $(id)", {"runs another command"}),
                             ("find . -exec cat {} +", {"runs another command"}), ("env", set()), ("git status", set())):
             self.assertEqual(guard.risks(line), found, line)
+
+    def test_guard_counts_the_asks_a_policy_would_answer_by_itself(self):
+        def at(seconds):
+            return datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=seconds)
+        made = []
+        for n, (line, outcome) in enumerate((("git push", "allowed"), ("rm -rf build", "denied"), ("make", "allowed"), (None, "allowed"))):
+            ident = f"c{n}"
+            made += [{"kind": "call_start", "task": "t", "turn": 1, "at": at(100 * n), "id": ident, "type": "command" if line else "tool", "name": "x", "line": line},
+                     {"kind": "ask", "task": "t", "turn": 1, "at": at(100 * n), "id": ident, "what": "command" if line else "file"},
+                     {"kind": "answer", "task": "t", "turn": 1, "at": at(100 * n + 90), "id": ident, "outcome": outcome},
+                     {"kind": "call_end", "task": "t", "turn": 1, "at": at(100 * n + 91), "id": ident, "asked": True}]
+        made.append({"kind": "call_end", "task": "t", "turn": 1, "at": at(999), "id": "other", "asked": False})
+        replay = guard.Replay(guard.policy(self.policy("git\nrm\n")))
+        for one in made:
+            replay.add(one)
+        self.assertEqual((replay.known, dict(replay.asks)), (5, {("command", "allowed"): 2, ("command", "denied"): 1, ("file", "allowed"): 1}))
+        self.assertEqual(replay.answered, {"asks": 2, "seconds": 180.0, "denied": 1, "writes outside the workspace": 0, "network": 1, "deletes": 1, "runs another command": 0})
+        text = cli.guarded(replay, [Path("p")])
+        self.assertRegex(text, r"Asks to you +4  of 5 calls whose logs say\n  command allowed +2\n  command denied +1\n  file allowed +1\n  the policy answers by itself +2\n"
+                               r"    minutes until each call ended +3  \(the waiting saved is at most this\)\n    that you denied +1")
+        self.assertIn("Asks to you: not known", cli.guarded(guard.Replay(replay.rules), [Path("p")]))
+
+    def policy(self, text):
+        path = self.root / "policy.txt"
+        path.write_text(text)
+        return path
 
     def test_guard_replays_a_policy_on_the_logs_and_shows_no_line(self):
         folder = self.root / "events"

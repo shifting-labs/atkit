@@ -100,6 +100,10 @@ def checked(event):
         raise ValueError("a call's line is not text")
     if event["kind"] in ("call_start", "call_end") and not isinstance(event.get("id"), str):
         raise ValueError("a call needs an id, to pair its start with its end")
+    if event["kind"] in ("ask", "answer") and not isinstance(event.get("id"), str):
+        raise ValueError(f"an {event['kind']} needs an id, to pair the ask with its answer")
+    if event["kind"] == "answer" and event.get("outcome") not in ("allowed", "denied", "ran out"):
+        raise ValueError(f"an answer's outcome is allowed, denied or ran out: {event.get('outcome')!r}")
     if event["kind"] == "stage" and not (isinstance(event.get("stage"), str) and event["stage"]):
         raise ValueError("a stage needs its name")
     if event["kind"] == "stage" and event.get("done") not in (None, True, False):

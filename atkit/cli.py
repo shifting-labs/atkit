@@ -98,8 +98,10 @@ def listed(rows, days, gone=()):
     return "\n".join(lines)
 
 
-def guarded(table, unread, rules, paths):
-    """What a policy would let through, as text: the command lines it covers, the risks among those, and both by program."""
+def guarded(replay, paths):
+    """What a policy would let through, as text: the command lines it covers and the risks among those, the asks to the
+    person it would answer, and the lines by program."""
+    table, unread, rules = replay.table(), replay.unread, replay.rules
     lines_all, covered = sum(row["lines"] for row in table.values()), sum(row["covered"] for row in table.values())
     lines = ["AtKit guard", "", f"Policy: {len(rules['allow'])} allow and {len(rules['deny'])} deny rules about commands, from {', '.join(shown(path) for path in paths)}",
              *([] if rules["allow"] else ["It allows no command, so it covers no line. Name another policy with --policy FILE."]), "",
@@ -109,6 +111,17 @@ def guarded(table, unread, rules, paths):
     risky = [(label, sum(row[label] for row in table.values())) for label in guard.RISKS]
     if any(count for _, count in risky):
         lines += ["", "Risks among the covered lines, for a closer look"] + [f"  {label:<32}{count:>5}" for label, count in risky if count]
+    asked, answered = sum(replay.asks.values()), replay.answered
+    if not replay.known:
+        lines += ["", "Asks to you: not known, since the logs do not say which calls asked you"]
+    else:
+        lines += ["", f"{'Asks to you':<34}{asked:>5}  of {replay.known} calls whose logs say"]
+        lines += [f"  {what} {outcome}".ljust(34) + f"{count:>5}" for (what, outcome), count in sorted(replay.asks.items())]
+        lines.append(f"  {'the policy answers by itself':<32}{answered['asks']:>5}")
+        if answered["asks"]:
+            lines += [f"    {'minutes until each call ended':<30}{answered['seconds'] / 60:>5.0f}  (the waiting saved is at most this)",
+                      f"    {'that you denied':<30}{answered['denied']:>5}"]
+            lines += [f"    {label:<30}{answered[label]:>5}" for label in guard.RISKS if answered[label]]
     if table:
         rows = [("Program", "Lines", "Covered", *(label.split()[0].capitalize() for label in guard.RISKS))]
         rows += [(name, str(row["lines"]), str(row["covered"]), *(str(row[label] or "") for label in guard.RISKS)) for name, row in list(table.items())[:MOST]]
@@ -322,7 +335,7 @@ def main(argv=None):
             replay = guard.Replay(guard.policy(*paths))
             for event in events.read(args.events) if args.events else sources.read(args.days):
                 replay.add(event)
-            print(guarded(replay.table(), replay.unread, replay.rules, paths))
+            print(guarded(replay, paths))
         except (ValueError, OSError) as wrong:
             parser.error(str(wrong))
         return 0

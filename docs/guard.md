@@ -45,6 +45,22 @@ Each covered line gets the risks you may want to look at again:
 A risk asks for a closer look. It never says that a line is safe. Risks are read from a line's words alone: a link in
 the workspace that points out of it is not followed, and `git -C dir push` is not seen as network.
 
+## Asks to you
+
+Claude Code's log says, for each call, whether a rule, the mode, a classifier, a hook or you decided it. Each call
+that asked you is an ask, with how you answered. A question the agent puts to you, or a plan it asks you to approve, is
+not an ask to allow something and is left out. Guard counts the asks by what they were about and how you answered,
+and for those about commands:
+
+- the asks the policy would have answered by itself;
+- the minutes from each of those asks until its call ended. The waiting saved is at most this, since it holds the
+  time the command ran too;
+- the ones you denied that the policy allows;
+- the risks among the asks it answers.
+
+Codex's log does not say which calls asked you, so for its sessions Guard says the asks are not known, and does not
+count them as none.
+
 ## What it shows
 
 The command lines, the share the policy covers, the risks among the covered lines, and for each program its lines,

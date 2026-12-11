@@ -22,6 +22,7 @@ from atkit.kept import fingerprint, sketch
 # Claude Code keeps its logs in its own folder, which CLAUDE_CONFIG_DIR can move.
 HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
 WRITERS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
+QUESTIONS = frozenset({"AskUserQuestion", "ExitPlanMode"})  # the person answers them, and is not asked to allow anything
 READERS = frozenset({"Read", "Grep", "Glob", "LS", "ToolSearch", "WebFetch", "WebSearch", "TodoWrite"})
 # ponytail: a build or a test is found by the words of its command line. Add a tool's words here when it is missed.
 CHECK = re.compile(r"\b(pytest|unittest|tox|nox|mvnw?|gradlew?|jest|vitest|ctest|tsc)\b|\b(npm|pnpm|yarn)\s+(run\s+)?(test|build|lint)\b"
@@ -227,6 +228,17 @@ def opening(entry):
     return None if entry.get("type") != "user" or entry.get("isMeta") or returned else words(entry)
 
 
+def asked(entry):
+    """Whether the person was asked to allow a call, from the line that ends it: "allowed" or "denied" where they were
+    asked, False where a rule, the mode, a classifier or a hook decided alone, and None where the log does not say."""
+    decision = entry.get("permissionDecision")
+    if entry.get("toolDenialKind") == "user-rejected" or (isinstance(decision, dict) and decision.get("source") == "user_reject"):
+        return "denied"
+    if not isinstance(decision, dict):
+        return None
+    return "allowed" if str(decision.get("source")).startswith("user_") else False
+
+
 def outcomes(text):
     """What a notice says of commands that ran in the background, as (the call's id, whether it failed). A command that
     was stopped has no outcome: it did not fail, and it did not pass."""
@@ -322,6 +334,7 @@ def session(task, paths):
     turn, repo = 0, None
     wrote, commit, counted, calls = False, None, set(), {}
     running = set()  # the commands in the background whose outcome has not come yet
+    began, decided = {}, {}  # when each call started, and whether the person was asked to allow it
     ended = None  # when, in which turn and where the agent last stopped by itself; None while it is at work
 
     def event(kind, at, **fields):
@@ -347,6 +360,11 @@ def session(task, paths):
                     continue
                 tool, committing, target, background, unchanged = calls.pop(block["tool_use_id"])
                 failed = bool(block.get("is_error"))
+                said = decided[block["tool_use_id"]] = False if tool in QUESTIONS else asked(entry)
+                if said:
+                    what = "command" if tool == "Bash" else "file" if tool in WRITERS else "other"
+                    yield event("ask", began.get(block["tool_use_id"], at), id=block["tool_use_id"], what=what)
+                    yield event("answer", at, id=block["tool_use_id"], outcome=said)
                 if not failed and (background or outcome.get("backgroundTaskId")):
                     # The command went to the background, by the agent's wish or after waiting too long. This line only
                     # says that it started; the call ends where a notice says how it went.
@@ -365,8 +383,8 @@ def session(task, paths):
                     # little, and not enough to read it.
                     lines = {"files": [target], **({"added": {target: sorted(added)}, "sketches": sketches} if added else {}),
                              **({"removed": {target: sorted(removed)}} if removed else {})}
-                yield event("call_end", at, id=block["tool_use_id"], failed=failed,
-                            wrote=True if changed else False if unchanged else None, **({"exit": 1} if nothing else {}), **lines)
+                yield event("call_end", at, id=block["tool_use_id"], failed=failed, wrote=True if changed else False if unchanged else None,
+                            **({"exit": 1} if nothing else {}), **lines, **({} if said is None else {"asked": bool(said)}))
             if opening(entry) is not None:
                 person = by_person(entry)
                 if person:
@@ -378,13 +396,15 @@ def session(task, paths):
                 for call, failed in () if person else outcomes(opening(entry)):
                     if call in running:
                         running.discard(call)
-                        yield event("call_end", at, id=call, failed=failed, wrote=None)
+                        said = decided.get(call)
+                        yield event("call_end", at, id=call, failed=failed, wrote=None, **({} if said is None else {"asked": bool(said)}))
                 if person:
                     yield event("message", at, mode="start")
         elif entry.get("type") == "assistant":
             for block in blocks:
                 if block.get("type") != "tool_use" or not isinstance(block.get("id"), str) or block["id"] in calls:
                     continue
+                began[block["id"]] = at
                 inputs = block["input"] if isinstance(block.get("input"), dict) else {}
                 command = str(inputs.get("command") or "")
                 if block.get("name") == "Bash":
