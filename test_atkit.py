@@ -1130,6 +1130,23 @@ class TestClaudeCode(unittest.TestCase):
         # No text of the file is in the events, only fingerprints.
         self.assertNotIn("line of code", json.dumps(events, default=str))
 
+    def test_a_command_names_the_files_and_lines_the_harness_saw_it_change(self):
+        # The harness lists every file that changed while the command ran, and gives the patch of those it has room for.
+        record = {"changedFiles": ["/w/x", "/w/big"], "createdFiles": ["/w/new"], "moreFiles": 1,
+                  "files": [{"filePath": "/w/x", "hunks": [{"oldStart": 1, "oldLines": 1, "newStart": 1, "newLines": 1, "lines": ["-the old line of code", "+the new line of code"]}]},
+                            {"filePath": "/w/new", "created": True, "hunks": [{"oldStart": 0, "oldLines": 0, "newStart": 1, "newLines": 1, "lines": ["+first line of the file"]}]}]}
+        events = self.read(prompt(0), use(1, "a", "Bash", command="python3 fix.py"), back(2, "a", bashEditDiff=record), done(3),
+                           prompt(10), use(11, "b", "Bash", command="git diff"), back(12, "b", bashEditDiff=record), done(13))
+        ends = [event for event in events if event["kind"] == "call_end"]
+        self.assertEqual((ends[0]["wrote"], ends[0]["files"]), (True, ["/w/big", "/w/new", "/w/x"]))
+        self.assertEqual(ends[0]["added"], {"/w/new": [kept.fingerprint("first line of the file")], "/w/x": [kept.fingerprint("the new line of code")]})
+        self.assertEqual(ends[0]["removed"], {"/w/x": [kept.fingerprint("the old line of code")]})
+        self.assertNotIn("line of code", json.dumps(events, default=str))
+        # A command that plainly changes nothing wrote nothing: something else changed the files while it ran. So the
+        # second turn has no result.
+        self.assertEqual((ends[1]["wrote"], ends[1].get("files")), (False, None))
+        self.assertEqual([event["at"] for event in events if event["kind"] == "result"], [at(3)])
+
     def test_a_commit_belongs_to_its_own_turn(self):
         events = self.read(*self.WORK, prompt(20), use(21, "d", "Write", file_path="y"), back(22, "d"), done(23))
         self.assertEqual([one.commit for one in atkit.results(events)], ["4f2a9c1", None])

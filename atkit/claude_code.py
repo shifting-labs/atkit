@@ -3,9 +3,10 @@
 Claude Code logs no "ready" claim. So the work a person asked for counts as one result, marked `implied`, where the
 agent last stopped by itself before the person wrote again or the session ended. A turn the harness starts by itself
 goes on with the same work. Work that changed no file gives no result, nor does work the agent was still doing when the
-person wrote. A command sent to the background ends where the harness's notice says how it went. Only names, times
-and outcomes are taken: no prompt, no command line and no file content goes into an event, except a commit's name read from the line
-`git commit` prints. `said` alone reads what was said, to show it back to the person who said it and keep it nowhere."""
+person wrote. A command sent to the background ends where the harness's notice says how it went. Names, times,
+outcomes, command lines and the paths of written files are taken, and lines only as fingerprints: no prompt and no
+file content goes into an event, except a commit's name read from the line `git commit` prints. `said` alone reads what
+was said, to show it back to the person who said it and keep it nowhere."""
 
 import glob
 import heapq
@@ -155,6 +156,36 @@ def edited(outcome):
         added = outcome["content"].split("\n")
     sketches = {fingerprint(line): sketch(line) for line in added if fingerprint(line)}
     return set(sketches), removed - {None}, sketches
+
+
+def touched(tool, target, outcome):
+    """The files a call wrote, {path: what the log says of its edit}. A writing tool names its one file. For a command the
+    harness lists the files that changed while it ran, and gives the patch of each it has room for."""
+    if tool in WRITERS:
+        return {target: outcome} if target else {}
+    record = outcome.get("bashEditDiff")
+    if not isinstance(record, dict):
+        return {}
+    found = {path: {} for name in ("changedFiles", "createdFiles", "deletedFiles") for path in record.get(name) or () if isinstance(path, str)}
+    found.update({one["filePath"]: {"structuredPatch": one.get("hunks")} for one in record.get("files") or ()
+                  if isinstance(one, dict) and isinstance(one.get("filePath"), str)})
+    return found
+
+
+def changes(files):
+    """A call's files and the lines it added and removed in them, as a call_end gives them. Fingerprints and sketches
+    only: enough to tell whether a line is still there, or was edited a little, and not enough to read it."""
+    if not files:
+        return {}
+    added, removed, sketches = {}, {}, {}
+    for path, outcome in files.items():
+        plus, minus, drawn = edited(outcome)
+        if plus:
+            added[path] = sorted(plus)
+        if minus:
+            removed[path] = sorted(minus)
+        sketches.update(drawn)
+    return {"files": sorted(files), **({"added": added, "sketches": sketches} if added else {}), **({"removed": removed} if removed else {})}
 
 
 def read(*folders, days=None):
@@ -372,19 +403,15 @@ def session(task, paths):
                     # says that it started; the call ends where a notice says how it went.
                     running.add(block["tool_use_id"])
                     continue
-                changed = (tool in WRITERS and not failed) or bool(outcome.get("bashEditDiff"))
+                # The harness also records the files that changed while a command ran. Where the command plainly changes
+                # nothing, as `git diff` does, something else changed them.
+                changed = (tool in WRITERS and not failed) or bool(outcome.get("bashEditDiff")) and not unchanged
                 wrote = wrote or changed
                 if committing and COMMITTED.search(str(outcome.get("stdout") or "")):
                     commit = COMMITTED.search(str(outcome["stdout"])).group(1)
                 # A search that found nothing ends with exit code 1. The tally counts that on its own, by the code.
                 nothing = outcome.get("returnCodeInterpretation") == "No matches found"
-                lines = {}
-                if changed and target:
-                    added, removed, sketches = edited(outcome)
-                    # Fingerprints and sketches only: enough to tell whether a line is still there, or was edited a
-                    # little, and not enough to read it.
-                    lines = {"files": [target], **({"added": {target: sorted(added)}, "sketches": sketches} if added else {}),
-                             **({"removed": {target: sorted(removed)}} if removed else {})}
+                lines = changes(touched(tool, target, outcome)) if changed else {}
                 yield event("call_end", at, id=block["tool_use_id"], failed=failed, wrote=True if changed else False if unchanged else None,
                             **({"exit": 1} if nothing else {}), **lines, **({} if said is None else {"asked": bool(said)}))
             if opening(entry) is not None:

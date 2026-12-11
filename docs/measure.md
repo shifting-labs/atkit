@@ -173,6 +173,10 @@ A shell command counts as one that wrote nothing only where that is plain: it re
 with Git, and sends no output to a file. Such a command is no test either, even when it names a test tool, as
 `cat pytest.ini` does. Any other command may have written. So may an agent that the agent starts.
 
+Claude Code records the files that changed while a command ran, with the lines of each where it has room for them, and
+AtKit takes those as the command's writes. A command that plainly wrote nothing, such as `git diff`, wrote none of
+them: something else changed them while it ran.
+
 A build or a test sent to the background returns at once, before its outcome is known. Its call ends where the
 harness's notice says how it went, and until that notice comes it is not counted. A command that was stopped neither
 passed nor failed.
@@ -269,9 +273,12 @@ In a copy of the source, `examples/label_by_hand.py` is a small host of its own,
 
 - One person has labelled 60 results of their own. AtKit agrees with them on 63% of the results both decide, with the
   judge, under the bar of 80%. How often its labels match elsewhere is not known.
-- A write made by a shell command names no file and no line.
+- Codex's shell commands name no file and no line they wrote, and a file Claude Code lists past its room for patches
+  names no line.
 - A tool that writes a file or runs a command without saying so, and a Git hook that edits files, are not seen.
 - A commit the agent made itself during the work is seen only when the command that made it starts with `git`.
+- An agent that tries things out in files it does not mean to keep, as a code review can, writes work as far as AtKit
+  can tell.
 - Where several turns of work are committed together, a later turn that changes an earlier one's lines for a new
   wish reads as rework of the earlier one. AtKit cannot tell a new wish from a repair before the commit.
 - The search for a result's commit asks git once for each result, which is slow on a long history.
