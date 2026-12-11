@@ -341,10 +341,12 @@ def missing(repo, revision, lines, sketches=None):
 @lru_cache(maxsize=None)
 def default_branch(repo):
     """The branch a result has to reach: the remote's default branch, which is where a merged pull request lands, else
-    a local main or master. None when the repository has none of them."""
-    failed, name = git(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
-    if not failed and name.strip():
-        return name.strip()
+    a local main or master. None when the repository has none of them. In a fork's clone the project is the upstream
+    remote, and the fork's own default branch can lag it by months."""
+    for remote in ("upstream", "origin"):
+        failed, name = git(repo, "symbolic-ref", "--quiet", "--short", f"refs/remotes/{remote}/HEAD")
+        if not failed and name.strip():
+            return name.strip()
     for name in ("main", "master"):
         if git(repo, "rev-parse", "--verify", "--quiet", name)[0] == 0:
             return name

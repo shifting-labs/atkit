@@ -92,6 +92,8 @@ atkit report examples/events --repo /path/to/repository
 
 Without `--repo` the two signals that read the repository are not known, so no result can be called kept.
 A result has to reach the repository's own default branch, the remote's when there is one; `--main` names another.
+In a fork's clone that is the default branch of the `upstream` remote, the project's, since the fork's own can lag it
+by months. Git notes that branch when it fetches; an older git needs `git remote set-head upstream --auto` once.
 
 The report also lists every program and tool with its runs, its failures and its seconds. A search that found
 nothing is counted on its own and not as a failure.

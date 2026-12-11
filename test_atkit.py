@@ -306,6 +306,17 @@ class TestRepository(unittest.TestCase):
         kept.default_branch.cache_clear()
         self.assertEqual(kept.merged(self.repo, name), "not known")  # no main, no master and no remote
 
+    def test_a_fork_s_work_has_to_reach_the_project(self):
+        name = self.work("add doc", {"app.py": "def add(a, b):\n    \"\"\"Add.\"\"\"\n    return a + b\n"})
+        fork = tempfile.TemporaryDirectory()
+        self.addCleanup(fork.cleanup)
+        subprocess.run(["git", "clone", "--quiet", str(self.repo), fork.name], check=True, capture_output=True)
+        self.git("merge", "--quiet", "--ff-only", "add-doc")  # the project merges it; the fork's main stays behind
+        for command in (["remote", "add", "upstream", str(self.repo)], ["fetch", "--quiet", "upstream"], ["remote", "set-head", "upstream", "--auto"]):
+            subprocess.run(["git", "-C", fork.name, *command], check=True, capture_output=True)
+        self.assertEqual(kept.default_branch(fork.name), "upstream/main")
+        self.assertEqual(kept.merged(fork.name, name), "merged as it was")
+
     def uncommitted(self, *files, later=()):
         """A task that edits these files, passes its tests and ends at second 100 with no commit; `later` writes follow."""
         edit = call("edit", 10, 11, wrote=True)
