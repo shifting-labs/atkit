@@ -1170,6 +1170,7 @@ class TestClaudeCode(unittest.TestCase):
 
     def test_who_starts_a_turn(self):
         for marks, person in (({}, True), ({"promptSource": "sdk"}, True), ({"promptSource": "sdk", "origin": {"kind": "human"}, "turnOrigin": "human"}, True),
+                              ({"promptSource": "sdk", "turnOrigin": "sdk"}, True),  # a host relaying its person through the SDK
                               ({"promptSource": "system"}, False), (self.NOTICE, False), ({"promptSource": "sdk", "turnOrigin": "host_synthetic"}, False),
                               ({"promptSource": "sdk", "turnOrigin": "auto_continuation"}, False), ({"turnOrigin": "human", "isCompactSummary": True}, False),
                               ({"origin": {"kind": "peer"}, "turnOrigin": "human"}, False), ({"promptSource": "system", "origin": {"kind": "human"}}, True)):

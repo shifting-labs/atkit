@@ -256,7 +256,9 @@ def by_person(entry):
     origin = entry.get("origin")
     if isinstance(origin, dict) and origin.get("kind"):
         return origin["kind"] == "human"
-    return not entry.get("isCompactSummary") and entry.get("promptSource") != "system" and entry.get("turnOrigin") in (None, "human")
+    # A host that runs the agent through its SDK marks what it sends as "sdk": the words its person typed. What the host
+    # makes up by itself it marks as its own, "host_synthetic".
+    return not entry.get("isCompactSummary") and entry.get("promptSource") != "system" and entry.get("turnOrigin") in (None, "human", "sdk")
 
 
 def spoken(task, folder=None):

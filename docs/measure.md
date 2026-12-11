@@ -154,7 +154,9 @@ says, the same for every application.
 Neither agent logs a claim that the work is ready. So the work you asked for counts as one result, where the agent
 last stopped by itself before you wrote again or the session ended. The report counts such results apart as implied.
 The harness often starts a turn by itself, with a notice that a background job has finished, a reminder, a summary or
-a review. Such a turn goes on with the same work and does not end it. Work that changed no file gives no result, nor
+a review. Such a turn goes on with the same work and does not end it. An application that runs Claude Code through
+its SDK sends what its person typed, and that counts as yours; what the application makes up by itself, and marks so,
+does not. Work that changed no file gives no result, nor
 does work the agent was still doing when you wrote. The files tell each result's repository, so `--repo` is not
 needed.
 
