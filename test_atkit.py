@@ -366,6 +366,17 @@ class TestRepository(unittest.TestCase):
         (tied,) = atkit.results(self.named(*LINES[:3]), repo=self.repo)
         self.assertEqual((tied.commit, tied.found, tied.label), (mine, True, "kept"))
 
+    def test_a_commit_the_agent_made_quietly_during_the_work_is_its_commit(self):
+        # `git commit -q` prints no name, so the commit is looked for from the start of the work, and not only after it.
+        mine = self.commit("the agent's quiet commit", {"app.py": "\n".join(LINES[:3]) + "\n"}, date=at(50).isoformat())
+        (one,) = atkit.results(self.named(*LINES[:3]), repo=self.repo)
+        self.assertEqual((one.commit, one.found, one.label), (mine, True, "kept"))
+
+    def test_a_commit_from_before_the_work_is_not_its_commit(self):
+        self.commit("the same lines, before the task began", {"app.py": "\n".join(LINES[:3]) + "\n"}, date="2025-12-31T23:00:00+00:00")
+        (one,) = atkit.results(self.named(*LINES[:3]), repo=self.repo)
+        self.assertEqual((one.commit, one.found), (None, False))
+
     def test_the_files_of_a_commit_are_read_in_one_go(self):
         name = self.commit("files", {"a b.py": "one\ntwo\n", "dir/c.py": "three\n", "d.py": "caf\u00e9\n"})
         texts = kept.blobs(self.repo, name, ["gone.py", "a b.py", "dir", "dir/c.py", "d.py"])

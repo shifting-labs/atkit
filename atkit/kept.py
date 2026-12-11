@@ -44,7 +44,7 @@ class Result:
     signals: dict
     label: str
     implied: bool = False  # the agent made no claim: its turn ended after it had changed files
-    found: bool = False  # the commit was not logged: it is the first later commit that touches the result's files
+    found: bool = False  # the commit was not logged: it is the one of the result's files that holds most of its lines
     # What a person needs to know a result again when they label it by hand. Both stay on the machine: no report prints
     # them, and they are written nowhere.
     files: tuple = ()  # the files the result wrote, as its calls named them
@@ -510,17 +510,19 @@ def rewritten(events, at, lines, until=None, sketches=None):
     return 1 - Fraction(sum(map(len, alive.values())), sum(map(len, lines.values())))
 
 
-def later_commit(repo, files, at, lines=None, sketches=None):
-    """The commit a person made of a result: of the first LOOK within WINDOW after it, on any branch, that touch its
-    files, the one that holds the most of its lines, the earlier of two that hold as many. Work is often committed in
-    pieces, and a commit of another piece, or of another change to one of the files, can come first. One that holds
-    less than HOLDS of the lines does not hold the work, and where none holds more there is none. Where the lines
-    are not known, it is the first."""
+def later_commit(repo, files, start, at, lines=None, sketches=None):
+    """The commit that holds a result whose commit was not logged: of the first LOOK made from the start of its work to
+    WINDOW after it, on any branch, that touch its files, the one that holds the most of its lines, the earlier of two
+    that hold as many. A person often commits the work after the result, and an agent can commit it during the work
+    without printing the commit's name, as `git commit -q` does. Work is often committed in pieces, and a commit of
+    another piece, or of another change to one of the files, can come first. One that holds less than HOLDS of the
+    lines does not hold the work, and where none holds more there is none. Where the lines are not known, it is the
+    first."""
     names = sorted(name for name in (inside(repo, path) for path in files) if name is not None)
     if not names:
         return None
     # ponytail: one search of the history for each result. Search once for each repository when reports get slow.
-    failed, commits = git(repo, "log", "--all", "--format=%H", f"--since={at.isoformat()}", f"--until={(at + WINDOW).isoformat()}", "--", *names)
+    failed, commits = git(repo, "log", "--all", "--format=%H", f"--since={start.isoformat()}", f"--until={(at + WINDOW).isoformat()}", "--", *names)
     candidates = [] if failed else commits.split()[::-1][:LOOK]  # git lists the newest first
     if not lines:
         return candidates[0] if candidates else None
@@ -567,10 +569,11 @@ def results(events, repo=None, main=None):
                 # agent made itself stays a result whatever it wrote.
                 if result.get("implied") and named and not files and not lines:
                     continue
-            # A person often commits the agent's work later.
+            # A person often commits the agent's work later, and the agent can commit it quietly: the work starts after
+            # the task's result before this one, or with the task.
             found = not commit and bool(where)
             if found:
-                commit = later_commit(where, set(files or ()) | set(lines), result["at"], lines, sketches)
+                commit = later_commit(where, set(files or ()) | set(lines), since or own[0]["at"], result["at"], lines, sketches)
             readable = bool(where and commit)
             # Work is accepted when it is committed. What is changed after that is new work, so the result's lines and
             # files are followed up to its commit, and to the end of the task where it has none.

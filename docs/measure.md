@@ -181,11 +181,12 @@ A build or a test sent to the background returns at once, before its outcome is 
 harness's notice says how it went, and until that notice comes it is not counted. A command that was stopped neither
 passed nor failed.
 
-The agent seldom commits its own work: a person commits it later. So a call that wrote may name its `files` and
-the lines it `added` and `removed`, and a result with no commit is tied to the commit that holds the most of its
-lines, among the first ten made within seven days after it that touch those files. Work is often committed in
-pieces, so the first such commit may hold only a part, and one that holds less than a third of the lines does not
-hold the work. The report counts such commits apart, because a found commit can hold more than the agent's work.
+The agent seldom commits its own work: a person commits it later. An agent that does commit may print no commit's
+name, as `git commit -q` does. So a call that wrote may name its `files` and the lines it `added` and `removed`, and
+a result with no commit is tied to the commit that holds the most of its lines, among the first ten that touch those
+files, made from the start of its work to seven days after it. Work is often committed in pieces, so the first such
+commit may hold only a part, and one that holds less than a third of the lines does not hold the work. The report
+counts such commits apart, because a found commit can hold more than the agent's work.
 
 Work often goes on in steps on the same files, so AtKit follows the lines and not the files. A line is known by a
 short fingerprint of its text, without its indentation: enough to tell whether it is still there, and not enough to
@@ -276,7 +277,8 @@ In a copy of the source, `examples/label_by_hand.py` is a small host of its own,
 - Codex's shell commands name no file and no line they wrote, and a file Claude Code lists past its room for patches
   names no line.
 - A tool that writes a file or runs a command without saying so, and a Git hook that edits files, are not seen.
-- A commit the agent made itself during the work is seen only when the command that made it starts with `git`.
+- A commit the agent made itself is named only when the command that made it starts with `git` and prints the
+  commit's name. Any other is found by the lines it holds, as a person's commit is.
 - An agent that tries things out in files it does not mean to keep, as a code review can, writes work as far as AtKit
   can tell.
 - Where several turns of work are committed together, a later turn that changes an earlier one's lines for a new
