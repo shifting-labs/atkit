@@ -45,8 +45,9 @@ def report(results, others=None, called=None, standing=(), now=None):
         decided = counts["kept"] + counts["not kept"]
         lines.append(f"  {'kept share':<32}{value:>4.0f}%  {spread}, of the {decided} decided out of {len(results)}")
     if results:
-        rows = [("Task", "Label", "Check", "Tests", "Files", "Repository", "Follow-up")]
-        rows += [(one.task, one.label, one.signals["check"], one.signals["tests"], one.signals["again"], one.signals["merged"], one.signals["follow_up"]) for one in results]
+        rows = [("Task", "Label", "Check", "Checks run", "Tests", "Files", "Repository", "Follow-up")]
+        rows += [(one.task, one.label, one.signals["check"], tried(one.trials), one.signals["tests"], one.signals["again"], one.signals["merged"], one.signals["follow_up"])
+                 for one in results]
         widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]))]
         lines += [""] + ["  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip() for row in rows]
     if standing:
@@ -74,6 +75,13 @@ def report(results, others=None, called=None, standing=(), now=None):
     if others:
         lines += ["", "Events of kinds AtKit does not read: " + ", ".join(f"{kind} {count}" for kind, count in sorted(others.items()))]
     return "\n".join(lines)
+
+
+def tried(ledger):
+    """A result's trial ledger in a few words: the builds and tests that ran behind it, and how many failed before the
+    last pass."""
+    runs, failed = sum(one["runs"] for one in ledger.values()), sum(one["failed"] for one in ledger.values())
+    return "" if not runs else f"{runs}, {failed} failed" if failed else str(runs)
 
 
 def shown(folder):

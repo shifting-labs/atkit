@@ -93,6 +93,17 @@ class TestCheck(unittest.TestCase):
     def test_a_test_writing_its_own_caches_is_not_a_write(self):
         self.assertEqual(self.check(call("edit", 10, 11, wrote=True), call("pytest", 20, 30, failed=False, wrote=True)), "passed")
 
+    def test_the_trial_ledger_counts_the_tries_behind_a_result(self):
+        tries = [call("pytest", 1, 2, failed=False)]  # behind the task's earlier result, so not behind this one
+        tries += [call("pytest", 10 * n, 10 * n + 5, failed=failed) for n, failed in enumerate((True, True, False, True, False), 2)]
+        tries += [call("mvn", 80, 85, failed=True), call("mvn", 86, 87, failed=True), call("edit", 88, 89, wrote=True)]
+        events = [event for one in tries for event in one]
+        self.assertEqual(kept.trials(events, at(3), at(100)), {"mvn": {"runs": 2, "failed": 2}, "pytest": {"runs": 5, "failed": 3}})
+        (first, second) = kept.results([*events, result(5), result(100)])
+        self.assertEqual((first.trials, second.trials["pytest"]), ({"pytest": {"runs": 1, "failed": 0}}, {"runs": 5, "failed": 3}))
+        self.assertEqual((cli.tried(second.trials), cli.tried(first.trials), cli.tried({})), ("7, 5 failed", "1", ""))
+        self.assertEqual(out.tables([second])["results"]["rows"][0]["trials"]["mvn"], {"runs": 2, "failed": 2})
+
     def test_a_harness_can_mark_its_own_check(self):
         marked = call("verify.sh", 20, 30, failed=False)
         marked[0]["check"] = True
@@ -2145,7 +2156,8 @@ class TestReport(unittest.TestCase):
         self.assertRegex(text, r"Results the agent called ready\s+3\n")
         self.assertRegex(text, r"not kept\s+1\n")
         self.assertRegex(text, r"add-retry\s+not kept\s+failed")
-        self.assertRegex(text, r"rename-flag\s+not clear\s+none ran\s+not known\s+not known\s+not known\s+came")
+        self.assertRegex(text, r"rename-flag\s+not clear\s+none ran\s+1\s+not known\s+not known\s+not known\s+came")
+        self.assertRegex(text, r"add-retry\s+not kept\s+failed\s+1, 1 failed\s")
         self.assertNotIn("does not read", text)
         # The three tasks name their stages: one went all the way, and two have stood where they are since November.
         self.assertRegex(text, r"Work by its stage\s+3\n  moving\s+0\n  stuck\s+2\n  done\s+1\n")
@@ -2304,7 +2316,7 @@ class TestOut(unittest.TestCase):
         self.assertEqual(made["results"]["rows"][1], {"key": "t1|" + at(1).isoformat(), "task": "t1", "turn": 2, "at": "2026-01-01T00:00:01Z", "label": "kept", "implied": False,
                                                       "commit": "4f2a9c1", "commit_found": True,
                                                       "signals": {"check": "passed", "tests": "not weakened", "again": "left alone", "merged": "merged as it was", "follow_up": "none",
-                                                                  "said": None, "judge": None}})
+                                                                  "said": None, "judge": None}, "trials": {}})
         self.assertIsNone(made["results"]["rows"][0]["commit"])
         self.assertEqual(made["work"]["rows"][0], {"task": "t1", "stage": "review", "since": "2026-01-01T00:00:00Z", "state": "stuck"})
         self.assertEqual(made["calls"]["rows"], [{"type": "command", "name": "pytest", "runs": 3, "failed": 1, "found_nothing": 0, "seconds": 12.3}])

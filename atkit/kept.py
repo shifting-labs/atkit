@@ -2,7 +2,7 @@
 into a label. A signal is a sign for a person to read and not proof, so each is kept beside the label."""
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from functools import lru_cache
@@ -49,6 +49,9 @@ class Result:
     # them, and they are written nowhere.
     files: tuple = ()  # the files the result wrote, as its calls named them
     repo: str | None = None  # the root of the repository it was made in
+    # The trial ledger: how often each build or test ran behind the result, as {program: {"runs", "failed"}}, where
+    # failed counts the runs that failed before its last pass, or every failed run where none passed.
+    trials: dict = field(default_factory=dict)
 
     @property
     def key(self):
@@ -158,6 +161,22 @@ def check(events, result, counts=None):
     if any(at > start["at"] for at in unsure):
         return "not known"
     return "failed" if end.get("failed") else "passed"
+
+
+def trials(events, after, until):
+    """The trial ledger of a stretch of a task's work: for each build or test that ran in it, its runs, and the runs
+    that failed before its last pass, or all that failed where none passed. A number the agent reports stands on this
+    many tries."""
+    ends = {event["id"]: event for event in events if event["kind"] == "call_end"}
+    runs = defaultdict(list)
+    for start in events:
+        if start["kind"] == "call_start" and is_check(start) and (after is None or start["at"] > after) and start["at"] <= until and start["id"] in ends:
+            runs[str(start.get("name") or "unnamed")].append(bool(ends[start["id"]].get("failed")))
+    ledger = {}
+    for name, failed in sorted(runs.items()):
+        passed = [number for number, one in enumerate(failed) if not one]
+        ledger[name] = {"runs": len(failed), "failed": sum(failed[:passed[-1]] if passed else failed)}
+    return ledger
 
 
 def follow_up(events, result):
@@ -568,7 +587,7 @@ def results(events, repo=None, main=None):
             signals = {"check": check(own, result, counts), "tests": tests(where, commit) if readable else "not known", "again": again,
                        "merged": merged(where, commit, main, lines, bool(found), sketches) if readable else "not known", "follow_up": follow_up(own, result)}
             yield Result(task, result["turn"], result["at"], commit, signals, label(signals), bool(result.get("implied")), bool(found and commit),
-                         tuple(sorted(set(files or ()) | set(lines))), where)
+                         tuple(sorted(set(files or ()) | set(lines))), where, trials(own, since, result["at"]))
 
 
 def share(results):

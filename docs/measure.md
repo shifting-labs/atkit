@@ -95,6 +95,11 @@ A result has to reach the repository's own default branch, the remote's when the
 
 The report also lists every program and tool with its runs, its failures and its seconds. A search that found
 nothing is counted on its own and not as a failure.
+
+Each result also carries its trial ledger: how often each build and test ran behind it, since the task's last result,
+and how many of those runs failed before the last one that passed, or all that failed where none passed. A number the
+agent reports stands on that many tries. The report shows the runs and the failures in its Checks run column, and
+`results.json` gives them by program in `trials`, as `{"pytest": {"runs": 5, "failed": 3}}`.
 Without an install, `python -m atkit.cli report examples/events` runs the same command.
 
 From Python:

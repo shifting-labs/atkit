@@ -32,7 +32,7 @@ def tables(results, standing=(), called=None, others=None, now=None):
                "stuck_share": ranged(stages.stuck_share(standing), states["moving"] + states["stuck"]),
                "kinds_not_read": dict(sorted((others or {}).items()))}
     rows = {"results": [{"key": one.key, "task": one.task, "turn": one.turn, "at": utc(one.at), "label": one.label, "implied": one.implied, "commit": one.commit,
-                         "commit_found": one.found, "signals": {name: one.signals.get(name) for name in SIGNALS}} for one in results],
+                         "commit_found": one.found, "signals": {name: one.signals.get(name) for name in SIGNALS}, "trials": one.trials} for one in results],
             "work": [{"task": one.task, "stage": one.stage, "since": utc(one.since), "state": one.state} for one in standing],
             "calls": [{"type": kind, "name": name, "runs": row["runs"], "failed": row["failed"], "found_nothing": row["nothing"], "seconds": round(row["seconds"], 1)}
                       for (kind, name), row in (called or {}).items()]}
