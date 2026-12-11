@@ -96,6 +96,8 @@ def checked(event):
     # A name is saved and shown, so it must not be a command line. The message does not repeat it, for it may hold a secret.
     if event["kind"] == "call_start" and event.get("type") == "command" and re.search(r"[\s/\\]", event.get("name") or ""):
         raise ValueError("a command's name is its program alone, with no path and no arguments")
+    if event["kind"] == "call_start" and not isinstance(event.get("line"), (str, type(None))):
+        raise ValueError("a call's line is not text")
     if event["kind"] in ("call_start", "call_end") and not isinstance(event.get("id"), str):
         raise ValueError("a call needs an id, to pair its start with its end")
     if event["kind"] == "stage" and not (isinstance(event.get("stage"), str) and event["stage"]):

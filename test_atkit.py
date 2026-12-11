@@ -24,7 +24,7 @@ import urllib.error
 import urllib.request
 
 import atkit
-from atkit import claude_code, cli, codex, events, experiments, judge, kept, lanes, marking, out, page, recipes, runs, scoring, sources, stages, tasks, writer
+from atkit import claude_code, cli, codex, events, experiments, guard, judge, kept, lanes, marking, out, page, recipes, runs, scoring, sources, stages, tasks, writer
 
 # No test reads this machine's own Codex logs or AtKit's own folder: a test that wants some makes its own.
 os.environ["CODEX_HOME"] = str(Path(__file__).with_name("no codex here"))
@@ -1242,6 +1242,8 @@ class TestClaudeCode(unittest.TestCase):
         self.assertEqual([(event["failed"], event.get("exit")) for event in events if event["kind"] == "call_end"], [(True, 1), (True, None), (False, None)])
         starts = {event["name"]: event.get("check") for event in events if event["kind"] == "call_start"}
         self.assertEqual(starts, {"rg": False, "lookup": None, "sed": False})
+        # A command's whole line stays in the events on this machine, for Guard to read; a tool has none.
+        self.assertEqual({event["name"]: event.get("line") for event in events if event["kind"] == "call_start"}, {"rg": "rg needle src", "lookup": None, "sed": "sed -i s/a/b/ f"})
 
     def test_the_program_of_a_command_line(self):
         for command, name in (("cd /x && FOO=1 uv run pytest -q", "uv"), ("/usr/bin/git status", "git"), ("env A=1 make test", "make"), ("echo 'unbalanced", "echo"), ("", "unnamed"),
@@ -1575,6 +1577,7 @@ class TestCodex(unittest.TestCase):
         events = self.read(s1=lines)
         (result,) = [event for event in events if event["kind"] == "result"]
         self.assertEqual(result["commit"], "4f2a9c1")
+        self.assertIn("git commit -m x", [event.get("line") for event in events if event["kind"] == "call_start"])
         (spent,) = [event for event in events if event["kind"] == "usage"]
         self.assertEqual((spent["model"], spent["input"], spent["cached_input"], spent["output"]), ("model-b", 40, 60, 7))
 
@@ -1599,6 +1602,77 @@ class TestCodex(unittest.TestCase):
         one = kept.fingerprint
         fields = codex.edits({"new.py": {"type": "add", "content": "\n".join(LINES[:2])}, "old.py": {"type": "delete", "content": LINES[2]}})
         self.assertEqual((fields["files"], fields["added"], fields["removed"]), (["new.py", "old.py"], {"new.py": sorted(map(one, LINES[:2]))}, {"old.py": [one(LINES[2])]}))
+
+
+class TestGuard(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def test_a_line_is_split_into_its_commands_and_one_that_can_run_more_is_never_covered(self):
+        words = lambda line: [one["words"] for one in guard.commands(line)]
+        self.assertEqual(words("git status && mvn -q test 2>&1 | tail -5; ls\nrm b"), [["git", "status"], ["mvn", "-q", "test"], ["tail", "-5"], ["ls"], ["rm", "b"]])
+        self.assertEqual(words('echo "a;b" "(c)" | grep a'), [["echo", "a;b", "(c)"], ["grep", "a"]])  # quoted, they are words
+        self.assertEqual([(one["words"], one["writes"]) for one in guard.commands("sort < in.txt > out.txt 2>/dev/null >&2")], [(["sort"], ["out.txt", "/dev/null"])])
+        for line in ("echo $(whoami)", "echo `id`", "diff <(ls a) b", "FOO=1 make", "(cd x && ls)", "f() { ls; }", "echo 'open"):
+            self.assertIsNone(guard.commands(line), line)
+        rules = {"allow": [("prefix", ("git", "status")), ("prefix", ("mvn",)), ("prefix", ("tail",)), ("prefix", ("ls",))], "deny": [("prefix", ("mvn", "deploy"))]}
+        self.assertEqual([guard.covered(rules, line) for line in ("git status --short | tail -3", "mvn test 2>&1 | tail -5", "git status && git push", "mvn deploy",
+                                                                  "FOO=1 ls", "ls $(pwd)", "", "> out.txt")], [True, True, False, False, False, False, False, False])
+
+    def test_a_policy_is_read_from_claude_code_s_settings_or_from_one_rule_per_line(self):
+        settings = self.root / "settings.json"
+        settings.write_text(json.dumps({"permissions": {"allow": ["Bash(git log:*)", "Bash(npm run build)", "Bash(ls *)", "Read", "WebFetch(domain:example.com)", 7],
+                                                        "deny": ["Bash(git log -p:*)"]}}))
+        plain = self.root / "policy.txt"
+        plain.write_text("# what CI may run\npytest -q\n\ngit 'diff'\n")
+        rules = guard.policy(settings, plain)
+        self.assertEqual(rules, {"allow": [("prefix", ("git", "log")), ("exact", ("npm", "run", "build")), ("glob", "ls *"), ("prefix", ("pytest", "-q")), ("prefix", ("git", "diff"))],
+                                 "deny": [("prefix", ("git", "log", "-p"))]})
+        self.assertEqual([guard.covered(rules, line) for line in ("git log --oneline", "git log -p x", "npm run build", "npm run build --prod", "ls -la", "pytest -q tests", "pytest")],
+                         [True, False, True, False, True, True, False])
+        self.assertEqual((guard.claude("Bash"), guard.claude("Bash(*)"), guard.claude("Edit(src/**)")), (("prefix", ()), ("prefix", ()), None))
+        plain.write_text("git 'log\n")
+        with self.assertRaisesRegex(ValueError, "policy.txt:1: an unclosed quote"):
+            guard.policy(plain)
+        with self.assertRaisesRegex(ValueError, "cannot read the policy"):
+            guard.policy(self.root / "none.json")
+
+    def test_each_line_gets_the_risks_to_look_at_again(self):
+        for line, found in (("rm -rf build", {"deletes"}), ("git clean -fdx", {"deletes"}), ("find . -name '*.o' -delete", {"deletes"}),
+                            ("curl -s https://example.com", {"network"}), ("git push origin main", {"network"}), ("npm install left-pad", {"network"}),
+                            ("cp a /etc/b", {"writes outside the workspace"}), ("cp /etc/hosts ./h", set()), ("echo x > ../out", {"writes outside the workspace"}),
+                            ("echo x 2>/dev/null", set()), ("tee -a ~/notes", {"writes outside the workspace"}), ("dd if=a of=/tmp/b", {"writes outside the workspace"}),
+                            ("xargs rm < list", {"runs another command", "deletes"}), ("bash -c 'ls'", {"runs another command"}), ("echo $(id)", {"runs another command"}),
+                            ("find . -exec cat {} +", {"runs another command"}), ("env", set()), ("git status", set())):
+            self.assertEqual(guard.risks(line), found, line)
+
+    def test_guard_replays_a_policy_on_the_logs_and_shows_no_line(self):
+        folder = self.root / "events"
+        folder.mkdir()
+        lines = ["git status", "git push origin main", "rm -rf build", "pytest -q", "pytest -q --secret-word"]
+        made = [{"format": "atkit", "version": 1}] + [{"kind": "call_start", "task": "t", "turn": 1, "at": f"2026-01-01T00:00:0{n}Z", "id": f"c{n}", "type": "command",
+                                                       "name": line.split()[0], "line": line} for n, line in enumerate(lines)]
+        made.append({"kind": "call_start", "task": "t", "turn": 1, "at": "2026-01-01T00:00:09Z", "id": "c9", "type": "command", "name": "make"})  # no line logged
+        (folder / "t.jsonl").write_text("".join(json.dumps(one) + "\n" for one in made))
+        policy = self.root / "policy.txt"
+        policy.write_text("git\nrm\n")
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(cli.main(["guard", str(folder), "--policy", str(policy)]), 0)
+        text = said.getvalue()
+        self.assertIn("Policy: 2 allow and 0 deny rules about commands", text)
+        self.assertRegex(text, r"Command lines +5\n  covered by the policy +3  60%\n  calls whose line was not logged +1")
+        self.assertRegex(text, r"network +1\n  deletes +1")
+        self.assertRegex(text, r"\ngit +2 +2 +1")
+        self.assertNotIn("secret-word", text)
+        policy.write_text("# nothing yet\n")
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            cli.main(["guard", str(folder), "--policy", str(policy)])
+        self.assertIn("It allows no command, so it covers no line.", said.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
+            cli.main(["guard", str(folder), "--policy", str(self.root / "none.txt")])
+        self.assertIn("cannot read the policy", said.getvalue())
 
 
 class TestSources(unittest.TestCase):

@@ -219,7 +219,7 @@ def session(task, members):
             if item.get("type") == "CommandExecution":
                 line = command(item.get("command"))
                 name, harmless = program(line), changes_nothing(line)
-                yield event("call_start", start, id=ident, type="command", name=name, check=bool(CHECK.search(line)) and not harmless)
+                yield event("call_start", start, id=ident, type="command", name=name, line=line, check=bool(CHECK.search(line)) and not harmless)
                 code = item.get("exit_code")
                 committed = COMMITTED.search(str(item.get("aggregated_output") or ""))
                 if name == "git" and " commit" in line and committed:

@@ -13,7 +13,7 @@ from pathlib import Path
 import signal
 import sys
 
-from atkit import events, experiments, judge, kept, lanes, out, page, sources, stages, tally
+from atkit import events, experiments, guard, judge, kept, lanes, out, page, sources, stages, tally
 
 LABELS = ("kept", "not kept", "not clear")
 MOST = 12  # the programs and tools shown, the most runs first, and the stuck work shown, the longest stuck first
@@ -95,6 +95,27 @@ def listed(rows, days, gone=()):
     if any(unread for _, _, _, unread, _ in rows):
         lines += ["", "Sessions AtKit cannot read are in a version it does not know yet: a newer AtKit may read them."]
     lines += missing
+    return "\n".join(lines)
+
+
+def guarded(table, unread, rules, paths):
+    """What a policy would let through, as text: the command lines it covers, the risks among those, and both by program."""
+    lines_all, covered = sum(row["lines"] for row in table.values()), sum(row["covered"] for row in table.values())
+    lines = ["AtKit guard", "", f"Policy: {len(rules['allow'])} allow and {len(rules['deny'])} deny rules about commands, from {', '.join(shown(path) for path in paths)}",
+             *([] if rules["allow"] else ["It allows no command, so it covers no line. Name another policy with --policy FILE."]), "",
+             f"{'Command lines':<34}{lines_all:>5}", f"  {'covered by the policy':<32}{covered:>5}" + (f"  {100 * covered / lines_all:.0f}%" if lines_all else "")]
+    if unread:
+        lines.append(f"  {'calls whose line was not logged':<32}{unread:>5}")
+    risky = [(label, sum(row[label] for row in table.values())) for label in guard.RISKS]
+    if any(count for _, count in risky):
+        lines += ["", "Risks among the covered lines, for a closer look"] + [f"  {label:<32}{count:>5}" for label, count in risky if count]
+    if table:
+        rows = [("Program", "Lines", "Covered", *(label.split()[0].capitalize() for label in guard.RISKS))]
+        rows += [(name, str(row["lines"]), str(row["covered"]), *(str(row[label] or "") for label in guard.RISKS)) for name, row in list(table.items())[:MOST]]
+        widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]))]
+        lines += [""] + ["  ".join([row[0].ljust(widths[0])] + [cell.rjust(width) for cell, width in zip(row[1:], widths[1:])]).rstrip() for row in rows]
+        if len(table) > MOST:
+            lines.append(f"({len(table) - MOST} more programs not shown)")
     return "\n".join(lines)
 
 
@@ -206,6 +227,11 @@ def main(argv=None):
     listing.add_argument("change", nargs="?", choices=("add", "off", "on"), help="Add a folder for AtKit to read, or switch a source off or back on")
     listing.add_argument("folder", nargs="?", type=Path, help="The folder to add, or to switch off or on: off, a folder switches off every source in it")
     listing.add_argument("--days", type=int, default=DAYS, help=f"Count the sessions changed in the last so many days (default: {DAYS})")
+    guarding = commands.add_parser("guard", help="Replay a permission policy on the commands in the agents' logs: what it would let through, and the risks among them")
+    guarding.add_argument("events", type=Path, nargs="?", help="A folder of event files (default: the agents' own logs)")
+    guarding.add_argument("--days", type=int, default=DAYS, help=f"With no folder: the sessions changed in the last so many days (default: {DAYS})")
+    guarding.add_argument("--policy", type=Path, action="append", help="A policy: Claude Code's settings, whose Bash rules are read, or a file with one allow rule "
+                          "per line, such as git status; once for each file (default: Claude Code's own settings)")
     trying = commands.add_parser("experiment", help="Compare agents on a repository's real merged pull requests")
     trying.add_argument("action", choices=("new", "check", "run", "rescore", "results", "label"), help="new: make it and its tasks; check: keep the tasks whose tests "
                         "prove their fix; run: run every setup on each task and score it; rescore: score the saved runs again under this AtKit, with no agent; "
@@ -290,6 +316,16 @@ def main(argv=None):
         parser.error(str(wrong))
     if not anything:
         parser.error(f"found no agent logs: no Claude Code or Codex sessions, and no events in {shown(sources.inbox())}. Name a folder of events: atkit {args.command} FOLDER")
+    if args.command == "guard":
+        try:
+            paths = args.policy or [guard.claude_settings()]
+            replay = guard.Replay(guard.policy(*paths))
+            for event in events.read(args.events) if args.events else sources.read(args.days):
+                replay.add(event)
+            print(guarded(replay.table(), replay.unread, replay.rules, paths))
+        except (ValueError, OSError) as wrong:
+            parser.error(str(wrong))
+        return 0
     others, called, moving, makers = Counter(), tally.Tally(), stages.Stages(), {}
 
     def counted(stream):

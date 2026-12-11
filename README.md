@@ -53,6 +53,10 @@ back. A reviewer is a setup, or a command of your own that writes its review in 
 `atkit ui` opens the same experiments on a page in your browser: make one, check its tasks, run it, stop it and read
 its results there, without the terminal. Its work goes on when the page is closed.
 
+The first version of Guard replays a permission policy on the commands your agents ran: `atkit guard` says how many of
+their command lines the policy would have let through, and which of those write outside the workspace, use the
+network, delete, or run another command.
+
 ## Try it
 
 AtKit needs Python 3.11 or newer, and Git. Its tests run on Linux and macOS, and have not run on Windows.
@@ -75,6 +79,7 @@ Install `agent-test-kit` and not `atkit`, which is another project on PyPI. For 
 
 - [How Measure works](https://github.com/shifting-labs/atkit/blob/main/docs/measure.md)
 - [Compare agents on your merged pull requests](https://github.com/shifting-labs/atkit/blob/main/docs/experiments.md)
+- [Replay a permission policy](https://github.com/shifting-labs/atkit/blob/main/docs/guard.md)
 - [Add AtKit to your agent service](https://github.com/shifting-labs/atkit/blob/main/docs/integrate.md), with the
   event format
 

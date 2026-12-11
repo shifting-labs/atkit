@@ -391,7 +391,7 @@ def session(task, paths):
                     name, harmless_line = program(command), changes_nothing(command)
                     calls[block["id"]] = ("Bash", name == "git" and " commit" in command, None, bool(inputs.get("run_in_background")), harmless_line)
                     # Such a line can name a test tool, as a search or a commit's message does, and runs no test.
-                    yield event("call_start", at, id=block["id"], type="command", name=name, check=bool(CHECK.search(command)) and not harmless_line)
+                    yield event("call_start", at, id=block["id"], type="command", name=name, line=command, check=bool(CHECK.search(command)) and not harmless_line)
                 else:
                     # The path a writing tool was given stays in the events on this machine; no report copies it.
                     name = block.get("name")
