@@ -355,7 +355,7 @@ The test runs on a host application whose agents write a log for every task, and
 Four rules govern the test:
 
 - **Bars first.** Each bar is fixed before its results are read.
-- **Blind labels.** The 30 results of finding 1 are drawn at random with a fixed seed, half from the results AtKit calls kept and half from those it calls not kept, in a mixed order. The person labels them without seeing AtKit's label or its signals, and sees only when a result was made, the files it changed and what was said around it. The labels are kept, so a rule can change and be scored again without labelling again.
+- **Blind labels.** The 30 results of finding 1 are drawn at random with a fixed seed, half from the results AtKit calls kept and half from those it calls not kept, in a mixed order. The person labels them without seeing AtKit's label or the step of the rule that gave it. They see when a result was made, what was said around it, the lines it wrote and what became of them, and its commit. The labels are kept, so a rule can change and be scored again without labelling again.
 - **Small samples said plainly.** With 30 labels, an agreement of 80% could lie anywhere from about 63% to 90%. Finding 1 gives a first number, not a final one.
 - **Tuned here, checked elsewhere.** AtKit's rules were shaped on the first application's data. Findings 1 to 4 therefore show that it works where it was tuned. Findings 5 and 7 use a second source that it was not built on.
 
@@ -363,19 +363,24 @@ The full results of such a test are the data of the team that ran it, and they s
 
 ### 4.1 A first check
 
-One developer labelled 60 ready results from 14 days of their own sessions with a coding agent, in two samples of 30 drawn as the rules above describe. The second was drawn from results the first did not hold. Both shaped AtKit's rules: where AtKit and the person differed, the signals behind each result were read, and a rule that misread them was changed.
+One developer labelled 90 ready results from their own sessions with a coding agent, in three samples of 30 drawn as the rules above describe, each from tasks the samples before it did not hold. The first two shaped AtKit's rules: where AtKit and the person differed, the signals behind each result were read, and a rule that misread them was changed. The third was drawn after that, so it is the test of finding 1.
 
 | Sample | Lines alone | With the judge |
 | --- | --- | --- |
 | First 30 | 11 of 13 agree, 85% (67 to 100) | 12 of 13 agree, 92% (80 to 100) |
 | Second 30 | 12 of 18 agree, 67% (43 to 88) | 14 of 18 agree, 78% (56 to 95) |
-| All 60 | 23 of 31 agree, 74% (58 to 90) | 26 of 31 agree, 84% (71 to 97) |
+| First 60 | 23 of 31 agree, 74% (58 to 90) | 26 of 31 agree, 84% (71 to 97) |
+| Third 30 | 16 of 23 agree, 70% (48 to 87) | 17 of 23 agree, 74% (57 to 91) |
 
-Each count is of the results that both AtKit and the person decided, with a 95% range drawn by task. With the judge, the share is over the bar of 80%, but its range is not, and both samples shaped the rules. Finding 1 is not supported yet: it needs a sample drawn after the rules last changed.
+Each count is of the results that both AtKit and the person decided, with a 95% range drawn by task. On the first 60, which shaped the rules, the share with the judge is over the bar of 80%, but its range is not. On the third sample it is under the bar with the judge and without it. Finding 1 is not supported.
 
-The lines and the person decide 8 results differently. On 7 of them the lines see work kept that the person called not kept: a test passed after the last write, no test was weakened, the lines were left alone, and the commit was merged as it was. Only the person's words tell these apart. The eighth lost most of its lines to a change the person asked for before the commit, which the person did not count against it.
+On the first 60, the lines and the person decide 8 results differently. On 7 of them the lines see work kept that the person called not kept: a test passed after the last write, no test was weakened, the lines were left alone, and the commit was merged as it was. Only the person's words tell these apart. The eighth lost most of its lines to a change the person asked for before the commit, which the person did not count against it.
 
 The judge read the person's words for the 54 results the lines did not call not kept and that the person wrote after. It found 4 of those 7, and it made 1 result not kept that the person called kept.
+
+On the third sample, the lines and the person decide 7 results differently. On 6 the lines call the work not kept and the person called it kept, because most of its lines were taken out again in the same task (4) or were missing from its commit (2). Shown AtKit's reading of the lines afterwards, the person sided with it on 5 of the 6, yet 3 of the 6 were misread. On the seventh the lines call the work kept and the person called it not kept. The judge, reading the person's words after 14 results, found that one and made none of the person's kept results not kept.
+
+The third sample showed three ways the lines were misread: lines a git command brought in from commits were taken for the work's own, a test tool named only in the text a command wrote to a file was taken for a test, and an agent's notes in its own folder were taken for work. By AtKit's rules, which handle all three, the lines alone agree with the person on 14 of 18 results of this sample, 78% (56 to 94), but this sample shaped them, so finding 1 needs a fourth. These 90 were labelled from the words alone, and rework shows only in the lines, which is why the person sees the lines and the commit as well.
 
 ### 4.2 A first experiment
 
@@ -396,7 +401,7 @@ The test ran on the history of a desktop application that runs Claude Code and C
 
 | # | Count | Outcome |
 | --- | --- | --- |
-| 1 | No result here was decided, so no label could be compared. On a developer's own sessions, AtKit agrees with the person on 74% by the lines alone and 84% with the judge (Section 4.1) | Not supported |
+| 1 | No result here was decided, so no label could be compared. On a developer's own sessions, a sample drawn after the rules were shaped agrees with the person on 70% by the lines alone and 74% with the judge (Section 4.1) | Not supported |
 | 2 | 61 ready results, all implied: 0 kept, 0 not kept, 61 not clear | Cannot be told |
 | 3, 4 | AtKit builds no leads yet | Not run |
 | 5 | An install from PyPI in 2 seconds, and a first report on two days of a developer's own logs in 166 seconds: 403 results, no file written, no model called | Supported |
