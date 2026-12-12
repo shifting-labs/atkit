@@ -29,6 +29,10 @@ READERS = frozenset({"Read", "Grep", "Glob", "LS", "ToolSearch", "WebFetch", "We
 # ponytail: a build or a test is found by the words of its command line. Add a tool's words here when it is missed.
 CHECK = re.compile(r"\b(pytest|unittest|tox|nox|mvnw?|gradlew?|jest|vitest|ctest|tsc)\b|\b(npm|pnpm|yarn)\s+(run\s+)?(test|build|lint)\b"
                    r"|\b(cargo|go|dotnet|bazel)\s+(test|build|check|vet)\b|\bmake\b")
+# The text a here-document hands a program, from the line after its mark to its end mark alone on a line: what the
+# program reads, not commands. The rest of the mark's own line is still the command line.
+# ponytail: a shell given such a text, as `bash <<EOF`, runs it; that is rare, and its checks are missed.
+HEREDOC = re.compile(r"(<<-?[ \t]*(['\"]?)(\w+)\2)([^\n]*)\n(?:[^\n]*\n)*?[ \t]*\3[ \t]*(?=\n|\Z)")
 COMMITTED = re.compile(r"^\[[^\]\n]* ([0-9a-f]{7,40})\]", re.MULTILINE)  # what `git commit` prints: [branch 4f2a9c1] subject
 WRAPPERS = frozenset({"env", "time", "command", "sudo", "nice"})
 # What can stand before the first command: `cd X &&`, `cd X;` or `cd X` on a line of its own, and a line of comment.
@@ -91,22 +95,39 @@ def program(command):
     return "unnamed"
 
 
+def checks(command):
+    """Whether a command line runs a build or a test, by its words outside the texts it hands a program."""
+    return bool(CHECK.search(HEREDOC.sub(r"\1\4", command)))
+
+
+def own(path):
+    """Whether a file lies in Claude Code's own folder, with its sessions, memory, plans and settings: the agent's own
+    notes, and no part of any work."""
+    return Path(path).is_absolute() and Path(path).is_relative_to(HOME.parent)
+
+
 def changes_nothing(command):
     """Whether a command line plainly changes no file of the work. It may have written wherever that is not plain: with
     a program that is not listed, a command inside another, a function, a loop, a setting, or output to a file."""
     command = PART.sub(lambda part: "text" if part["end"] else part[0], command).strip(" \t")
+    # A here-document whose end mark is quoted is only text: the shell works nothing out in it. Any other is read on.
+    command = HEREDOC.sub(lambda text: text[1] + text[4] if text[2] else text[0], command)
     if WORKED_OUT.search(command):
         return False
     lines, line, at = [], [], 0
     redirect = None  # what stands before the word that says where a program reads or writes
+    here = None  # the folder a line of its own went to with cd, where a file named without its folder lies
     while at < len(command):
         piece = PIECE.match(command, at)
         if not piece:
             return False  # a quote left open, or a character that one shell reads in another way than the next
         mark, word, at = piece["mark"], piece["word"], piece.end()
         if redirect:
-            # Nothing is kept of what goes to /dev/null, and 2>&1 only joins two outputs.
-            if not (word and redirect == "<" or word == "/dev/null" and redirect in (">", ">>", "&>", "&>>") or word in ("1", "2") and redirect == ">&"):
+            # Nothing is kept of what goes to /dev/null, and 2>&1 only joins two outputs. A here-document's mark only
+            # says where its text ends, and the agent's own folder holds its notes and no work.
+            target = Path(os.path.expanduser(shlex.split(word)[0])) if word else None
+            noted = target is not None and redirect in (">", ">>") and own(target if target.is_absolute() or not here else Path(here) / target)
+            if not (word and redirect in ("<", "<<") or word == "/dev/null" and redirect in (">", ">>", "&>", "&>>") or word in ("1", "2") and redirect == ">&" or noted):
                 return False
             redirect = None
         elif word:
@@ -117,6 +138,8 @@ def changes_nothing(command):
         elif set(mark) & set("()<>"):
             redirect = mark
         else:
+            if len(line) == 2 and line[0] == "cd":
+                here = os.path.expanduser(line[1])
             lines.append(line)
             line = []
     lines = [one for one in [*lines, line] if one]
@@ -438,14 +461,18 @@ def session(task, paths):
                     continue
                 # The harness also records the files that changed while a command ran. Where the command plainly changes
                 # nothing, as `git diff` does, something else changed them.
-                changed = (tool in WRITERS and not failed) or bool(outcome.get("bashEditDiff")) and not unchanged
+                # A call that wrote only the agent's own notes wrote no work.
+                named = touched(tool, target, outcome)
+                work = {path: done for path, done in named.items() if not own(path)}
+                noted = bool(named) and not work
+                changed = not noted and ((tool in WRITERS and not failed) or bool(outcome.get("bashEditDiff")) and not unchanged)
                 wrote = wrote or changed
                 if committing and COMMITTED.search(str(outcome.get("stdout") or "")):
                     commit = COMMITTED.search(str(outcome["stdout"])).group(1)
                 # A search that found nothing ends with exit code 1. The tally counts that on its own, by the code.
                 nothing = outcome.get("returnCodeInterpretation") == "No matches found"
-                lines = changes(touched(tool, target, outcome)) if changed else {}
-                yield event("call_end", at, id=block["tool_use_id"], failed=failed, wrote=True if changed else False if unchanged else None,
+                lines = changes(work) if changed else {}
+                yield event("call_end", at, id=block["tool_use_id"], failed=failed, wrote=True if changed else False if unchanged or noted else None,
                             **({"exit": 1} if nothing else {}), **lines, **({} if said is None else {"asked": bool(said)}))
             if opening(entry) is not None:
                 person = by_person(entry)
@@ -474,7 +501,7 @@ def session(task, paths):
                     name, harmless_line = program(command), changes_nothing(command)
                     calls[block["id"]] = ("Bash", name == "git" and " commit" in command, None, bool(inputs.get("run_in_background")), harmless_line)
                     # Such a line can name a test tool, as a search or a commit's message does, and runs no test.
-                    yield event("call_start", at, id=block["id"], type="command", name=name, line=command, check=bool(CHECK.search(command)) and not harmless_line)
+                    yield event("call_start", at, id=block["id"], type="command", name=name, line=command, check=checks(command) and not harmless_line)
                 else:
                     # The path a writing tool was given stays in the events on this machine; no report copies it.
                     name = block.get("name")

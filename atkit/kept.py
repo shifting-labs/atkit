@@ -30,6 +30,9 @@ HOLDS = Fraction(1, 3)
 MIN = 8  # a line shorter than this, once stripped, is too common to follow: a lone brace, an else
 NEAR = 12  # the most bits two lines' sketches differ by when one is the other edited a little: about 80% alike
 LOOK = 10  # how many later commits of a result's files are looked at for the one that holds its lines
+# A git command that brings in lines from commits: another's work, or lines from before, not the work's own writing.
+# ponytail: found by the words of the command line, as a check is. A git word in a text the line holds counts too.
+BROUGHT = re.compile(r"\bgit(?:\s+-[Cc]\s+\S+)*\s+(?:cherry-pick|merge|rebase|pull|am|revert|checkout|switch|reset|restore|stash)(?![\w-])")
 
 
 @dataclass(frozen=True)
@@ -594,14 +597,22 @@ def written(events, after, until):
 
 def lines_of(events, after, until):
     """The lines the task's calls wrote in a stretch of time and had not taken out again by its end, as
-    {path: fingerprints}. Empty when no call names its lines."""
-    lines = defaultdict(set)
+    {path: fingerprints}. Empty when no call names its lines. A git command that brings in lines, as a cherry-pick or
+    a merge does, adds only those the task wrote itself before, as a stash put back does."""
+    brought = {event["id"] for event in events if event["kind"] == "call_start" and BROUGHT.search(str(event.get("line") or ""))}
+    lines, own = defaultdict(set), defaultdict(set)
     for event in events:
-        if event["kind"] == "call_end" and (after is None or event["at"] > after) and event["at"] <= until:
-            for path, removed in (event.get("removed") or {}).items():
+        if event["kind"] != "call_end" or event["at"] > until:
+            continue
+        inside = after is None or event["at"] > after
+        for path, removed in (event.get("removed") or {}).items():
+            if inside:
                 lines[path] -= set(removed)
-            for path, added in (event.get("added") or {}).items():
-                lines[path] |= set(added)
+        for path, added in (event.get("added") or {}).items():
+            added = set(added) & own[path] if event.get("id") in brought else set(added)
+            own[path] |= added
+            if inside:
+                lines[path] |= added
     return {path: found for path, found in lines.items() if found}
 
 

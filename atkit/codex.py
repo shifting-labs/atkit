@@ -17,7 +17,7 @@ from pathlib import Path
 import shlex
 import time
 
-from atkit.claude_code import CHECK, COMMITTED, changes_nothing, followed, heard, program
+from atkit.claude_code import COMMITTED, changes_nothing, checks, followed, heard, program
 from atkit.events import checked
 from atkit.kept import diff, fingerprint, prints, sketch
 
@@ -234,7 +234,7 @@ def session(task, members):
             if item.get("type") == "CommandExecution":
                 line = command(item.get("command"))
                 name, harmless = program(line), changes_nothing(line)
-                yield event("call_start", start, id=ident, type="command", name=name, line=line, check=bool(CHECK.search(line)) and not harmless)
+                yield event("call_start", start, id=ident, type="command", name=name, line=line, check=checks(line) and not harmless)
                 code = item.get("exit_code")
                 committed = COMMITTED.search(str(item.get("aggregated_output") or ""))
                 if name == "git" and " commit" in line and committed:
@@ -243,10 +243,12 @@ def session(task, members):
                             wrote=False if harmless else None)
             elif item.get("type") == "FileChange":
                 changes = item.get("changes") if isinstance(item.get("changes"), dict) else {}
-                applied = item.get("status") == "completed"
+                # A change only to Codex's own folder, its memories or its settings, is the agent's own notes: no work.
+                work = {path: change for path, change in changes.items() if not (Path(path).is_absolute() and Path(path).is_relative_to(home()))}
+                applied = item.get("status") == "completed" and not (changes and not work)
                 yield event("call_start", start, id=ident, type="tool", name="apply_patch")
-                wrote = wrote or (applied and bool(changes))
-                yield event("call_end", end, id=ident, failed=not applied, wrote=applied, **(edits(changes) if applied else {}))
+                wrote = wrote or (applied and bool(work))
+                yield event("call_end", end, id=ident, failed=item.get("status") != "completed", wrote=applied, **(edits(work) if applied else {}))
             else:
                 outcome = item.get("result") if isinstance(item.get("result"), dict) else {}
                 yield event("call_start", start, id=ident, type="tool", name=str(item.get("tool") or "unnamed"))

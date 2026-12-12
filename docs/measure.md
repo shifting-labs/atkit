@@ -33,7 +33,8 @@ A result is not kept when its commit was reverted, when it was reworked or rewri
 counts failed. It is reworked when more than half of the lines it wrote, in the files its commit holds, are gone from
 its commit or from the main branch. A file the commit leaves out is not in it to be redone: a piece of the work
 committed apart, or a scratch file nobody commits. It is rewritten when more than half of its lines are removed later
-in the same task, before its commit. Either way the work was mostly redone. A line edited a little, as by a small fix,
+in the same task, before its commit. Lines a git command brings in from commits, as a cherry-pick, a merge or a
+checkout does, are not the work's own writing, unless the task wrote them itself before, as a stash put back does. Either way the work was mostly redone. A line edited a little, as by a small fix,
 is not gone. It is kept when all four signals are good.
 
 A commit is reverted when git's own revert names it, or when a commit on the main branch within a week takes out more
@@ -49,7 +50,8 @@ commit, and the main branch is read as it stood when the work arrived there, not
 person to read and not proof.
 
 An agent also writes notes and scratch files that lie in no repository, or in a folder their repository ignores.
-Those are not the work. Where a result's repository is known, writing such a file does not count as the last write
+Those are not the work. Neither is a file in the agent's own folder, such as Claude Code's memory and plans or
+Codex's memories: a call that wrote only those wrote nothing, wherever the work lies. Where a result's repository is known, writing such a file does not count as the last write
 before a check, and its lines are not followed. A result that is only implied, by files having changed, is none when
 those files were notes alone.
 
@@ -181,8 +183,9 @@ that moves to another folder can save its own lines again, in the same file or i
 once, in the session that logged it, so the same work is not counted again.
 
 A shell command counts as one that wrote nothing only where that is plain: it reads, or it adds, commits or pushes
-with Git, and sends no output to a file. Such a command is no test either, even when it names a test tool, as
-`cat pytest.ini` does. Any other command may have written. So may an agent that the agent starts.
+with Git, and sends no output to a file, unless that file lies in the agent's own folder, as a note does. Such a command is no test either, even when it names a test tool, as
+`cat pytest.ini` does. The text a command hands a program, as `cat > notes.md <<EOF` does, is no command either:
+a test tool named in it runs nothing. Any other command may have written. So may an agent that the agent starts.
 
 Claude Code records the files that changed while a command ran, with the lines of each where it has room for them, and
 AtKit takes those as the command's writes. A command that plainly wrote nothing, such as `git diff`, wrote none of

@@ -228,6 +228,22 @@ class TestLines(unittest.TestCase):
         marks = {kept.fingerprint(line): kept.sketch(line) for line in LINES}
         self.assertEqual(kept.twins(set(marks), marks, {"copy": kept.sketch(EDITED[0])}), {kept.fingerprint(LINES[0]): "copy"})
 
+    def test_lines_a_git_command_brings_in_are_not_the_work_s_own(self):
+        def git(seconds, line, added=(), removed=()):
+            events = wrote(seconds, "app.py", added, removed)
+            events[0]["line"] = line
+            return events
+
+        mine = {kept.fingerprint(line) for line in LINES[:2]}
+        # A cherry-pick brings in another session's lines: only the lines the work wrote itself are its own.
+        picked = [*wrote(10, "app.py", LINES[:2]), *git(20, "cd /x && git -C /x cherry-pick 4f2a9c1", LINES[2:]), result()]
+        self.assertEqual(kept.lines_of(picked, None, at(100)), {"app.py": mine})
+        # A stash taken and put back brings back the work's own lines, and they still count.
+        stashed = [*wrote(10, "app.py", LINES[:2]), *git(20, "git stash", removed=LINES[:2]), *git(30, "git stash pop", LINES[:2]), result()]
+        self.assertEqual(kept.lines_of(stashed, None, at(100)), {"app.py": mine})
+        # A command that only names a git word in its text brings in nothing.
+        self.assertEqual(kept.lines_of([*git(20, "echo 'merge the branch' > app.py", LINES[2:]), result()], None, at(100)), {"app.py": {kept.fingerprint(line) for line in LINES[2:]}})
+
     def test_more_than_half_of_its_lines_gone_later_makes_it_rewritten(self):
         one = self.again(wrote(200, "app.py", ["a better alpha line", "a better beta line"], LINES[:2]))
         self.assertEqual((one.signals["again"], one.label), ("rewritten", "not kept"))
@@ -1267,6 +1283,24 @@ class TestClaudeCode(unittest.TestCase):
                          [(at(2), "x", [" a line of context", "-the old line of code", "+the new line of code", "@@", "+a second place"]), (at(4), "y", ["+first", "+second"])])
         self.assertEqual(list(claude_code.wrote("s*", folder)), [])
 
+    def test_a_write_to_the_agent_s_own_folder_is_no_work(self):
+        note = str(claude_code.HOME.parent / "projects" / "p" / "memory" / "note.md")
+        diff = {"changedFiles": [note], "files": [{"filePath": note, "hunks": [{"lines": ["+a note of the agent's own"]}]}]}
+        events = self.read(prompt(0), use(1, "a", "Write", file_path=note), back(2, "a", structuredPatch=[], content="a note of the agent's own\n"),
+                           use(3, "b", "Bash", command=f"cat >> {note} <<'EOF'\nmore\nEOF"), back(4, "b", bashEditDiff=diff), done(5))
+        ends = [event for event in events if event["kind"] == "call_end"]
+        self.assertEqual([(end["wrote"], end.get("files")) for end in ends], [(False, None), (False, None)])
+        # A turn that wrote only the agent's own notes is no result.
+        self.assertEqual([event for event in events if event["kind"] == "result"], [])
+        # A command that writes only there, in a quoted text, writes no work: it cannot undo a check before it.
+        folder = Path(note).parent
+        for command in (f"cd {folder} && cat >> note.md <<'EOF'\nthe agent's note: make the tests pass with pytest\nEOF", f"cat > {note} <<\"EOF\"\nx\nEOF"):
+            self.assertTrue(claude_code.changes_nothing(command), command)
+            self.assertFalse(claude_code.checks(command), command)
+        for command in ("cat >> note.md <<'EOF'\nx\nEOF", f"cat > {note} <<EOF\n$(touch app.py)\nEOF", f"cd {folder} && cat >> note.md <<'EOF'\nx\nEOF\ntouch app.py",
+                        "cat <<'EOF' > app.py\nx\nEOF", f"cd {folder} && cd /x && cat > note.md <<'EOF'\nx\nEOF"):
+            self.assertFalse(claude_code.changes_nothing(command), command)
+
     def test_a_command_names_the_files_and_lines_the_harness_saw_it_change(self):
         # The harness lists every file that changed while the command ran, and gives the patch of those it has room for.
         record = {"changedFiles": ["/w/x", "/w/big"], "createdFiles": ["/w/new"], "moreFiles": 1,
@@ -1443,8 +1477,13 @@ class TestClaudeCode(unittest.TestCase):
                         "X=${Y:-one secret two} make", "2>/private/secret.md make", ">/private/secret make", "</private/secret make", "x&&/private/secret", "a;b/secret", "(x)/secret", "`x`/secret",
                         "'/private/two words/secret'", "/private/"):
             self.assertEqual(claude_code.program(command), "unnamed", command)
-        self.assertTrue(claude_code.CHECK.search("cd /x && FOO=1 uv run pytest -q"))
-        self.assertFalse(claude_code.CHECK.search("git status"))
+        self.assertTrue(claude_code.checks("cd /x && FOO=1 uv run pytest -q"))
+        self.assertFalse(claude_code.checks("git status"))
+        # The text a command writes to a file names no build or test it runs; what comes after that text can.
+        note = "cat > notes.md <<'EOF'\nmake the tests pass, then run pytest\nEOF"
+        self.assertFalse(claude_code.checks(note))
+        self.assertTrue(claude_code.checks(note + "\nmake test"))
+        self.assertFalse(claude_code.checks("python3 - <<EOF\nprint('npm test')\nEOF"))
 
     def test_only_sessions_of_the_last_days(self):
         folder = self.sessions(old=self.WORK, new=self.WORK)
@@ -1531,13 +1570,13 @@ class TestClaudeCode(unittest.TestCase):
                      "git log --oneline -5; git show HEAD", "sed -n '1,40p;60p' app.py", "cat app.py 2>/dev/null || echo none", "ls missing 2>&1 | wc -l", "grep x a.py > /dev/null && echo yes",
                      "cat < app.py", "git status\ncat app.py\n", "echo 'rm -rf x; touch y'", 'echo "a\nb"', "cat a.py &> /dev/null", "[ -f app.py ] && cat app.py",
                      "git add -A && git commit -m 'make it faster'", "git commit -q -F message.txt; git push origin main", "git push",
-                     "git commit -m \"$(cat <<'EOF'\nFix the parser\n\nIt's `odd`; rm $(x) > y\nEOF\n)\"", "git commit -m \"$(cat <<'END'\nEOF\nEND\n  )\" && git status",
+                     "git commit -m \"$(cat <<'EOF'\nFix the parser\n\nIt's `odd`; rm $(x) > y\nEOF\n)\"", "git commit -m \"$(cat <<'END'\nEOF\nEND\n  )\" && git status", "cat <<'EOF'\nx\nEOF",
                      "git commit -m 'Add --output and -O2'", "git log --oneline --pretty=%h -- a", "git diff --exit-code --output-indicator-new=+", "git grep -n --only-matching x", "git show HEAD@{1}", "rg --pretty x",
                      "git push --recurse-submodules=no", "sed -n '$p' a", "printf '%s\\n' \"$HOME\" ${HOME}", "cat a; echo $?", "grep 'x$' a", "ls {a,b}",
                      "echo ';' '>' \\> \"<\" b", "grep '<<' a.py", "grep -c \";\" a.py ; ls", "echo a\\\\\nls", "echo 'a\\' ; ls", "echo \"\" ''"):
             self.assertTrue(claude_code.changes_nothing(line), line)
         for line in ("", "python3 fix.py", "touch x", "echo x > app.py", "echo x >> app.py", "cat a | tee b", "cat a\nrm b", "cat a; rm b", "cat a && rm b", "cat a || rm b", "cat a & rm b",
-                     "cat $(rm b)", "cat `rm b`", "echo \"$(rm b)\"", "cat <(rm b)", "cat <<EOF > b\nx\nEOF", "cat <<'EOF'\nx\nEOF", "cat <> b", "cat a\n> b", "cat a >| b", "cat a >&b",
+                     "cat $(rm b)", "cat `rm b`", "echo \"$(rm b)\"", "cat <(rm b)", "cat <<EOF > b\nx\nEOF", "cat <<EOF\n$(rm b)\nEOF", "cat <> b", "cat a\n> b", "cat a >| b", "cat a >&b",
                      "cat a 2> errors", "A=1 cat a", "GIT_EXTERNAL_DIFF=./x git diff", "$TOOL a", "sudo cat a", "env cat a", "xargs cat", "cat() { rm b; }; cat a", "{ rm b; }", "(rm b)",
                      "if true; then rm b; fi", "for f in *; do rm $f; done", "find . -delete", "sort -o a b", "awk '{print > \"b\"}' a", "sed -i s/a/b/ x", "sed -n 's/a/b/w out' x",
                      "sed -n 1p -i x", "sed 1d x", "git commit -m \"$(make x)\"", "git commit -m x && pytest", "git checkout .",
@@ -1775,6 +1814,13 @@ class TestCodex(unittest.TestCase):
         self.assertEqual(codex.unknown(home), 1)
         # A session with no turns yet is in no other shape.
         self.assertEqual(codex.unknown(self.home(s4=[codex_meta("s4")])), 0)
+
+    def test_a_change_to_codex_s_own_folder_is_no_work(self):
+        note = str(codex.home() / "memories" / "note.md")
+        events = self.read(s1=[codex_meta("s1"), codex_turn(1), codex_words(1, "u1", "UserMessage", "please"), codex_change(2, "f1", path=note), codex_end(7)])
+        (end,) = [event for event in events if event["kind"] == "call_end"]
+        self.assertEqual((end["wrote"], end.get("files")), (False, None))
+        self.assertEqual([event for event in events if event["kind"] == "result"], [])
 
     def test_what_was_said_around_a_turn(self):
         # A review's own prompt between the person's messages is no word of the person's.
