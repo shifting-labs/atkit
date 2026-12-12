@@ -296,9 +296,9 @@ In a copy of the source, `examples/label_by_hand.py` is a small host of its own,
 
 ## Known limits
 
-- One person has labelled 90 results of their own. On 30 drawn after its rules were shaped, AtKit agrees with them on
-  74% of the results both decide with the judge, from 57 to 91%, and on 70% by the lines alone, under the bar of 80%.
-  How often its labels match elsewhere is not known.
+- One person has labelled 120 results of their own. On 30 drawn after its rules were shaped, AtKit's lines alone agree
+  with them on 93% of the results both decide, from 83 to 100%, over the bar of 80%. That person saw the lines and the
+  commit AtKit reads, so the two labels are not independent. How often its labels match elsewhere is not known.
 - Codex's shell commands name no file and no line they wrote, and a file Claude Code lists past its room for patches
   names no line.
 - A tool that writes a file or runs a command without saying so, and a Git hook that edits files, are not seen.
