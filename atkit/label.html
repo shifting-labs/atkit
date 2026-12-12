@@ -6,7 +6,7 @@
 <title>AtKit: check the labels</title>
 <link rel="stylesheet" href="../atkit.css">
 <style nonce="{{nonce}}">
-  .ak main { max-width: 760px; margin: 0 auto; padding: 32px 24px 48px; }
+  .ak main { max-width: 960px; margin: 0 auto; padding: 32px 24px 48px; }
   .ak main > .head { margin-bottom: 24px; }
   .ak main > section:not(.notice) { display: flex; flex-direction: column; gap: 12px; }
   .ak #card { padding: 16px 20px; }
@@ -30,7 +30,18 @@
   .ak .why q { display: block; margin-top: 2px; font-style: italic; }
   .ak .rule { font-weight: 600; }
   .ak .differs { color: var(--warning-text); }
-  .ak dd.msg { max-height: 240px; overflow: auto; }
+  .ak dd.msg { max-height: min(640px, 70vh); overflow: auto; margin-top: 4px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; }
+  .ak .msg :is(p, pre, ul, ol, blockquote, table, hr) { margin: 0 0 8px; }
+  .ak .msg > :last-child { margin-bottom: 0; }
+  .ak .msg :is(ul, ol) { padding-left: 20px; }
+  .ak .msg li :is(ul, ol) { margin: 0; }
+  .ak .msg .heading { font-weight: 600; }
+  .ak .msg code { font: 12px/18px "Geist Mono Variable", ui-monospace, monospace; background: var(--muted); border-radius: 4px; padding: 1px 4px; }
+  .ak .msg blockquote { padding-left: 10px; border-left: 3px solid var(--border); color: var(--muted-foreground); }
+  .ak .msg hr { border: 0; border-top: 1px solid var(--border); }
+  .ak .msg .tbl { width: auto; table-layout: auto; }
+  .ak .msg .tbl :is(th, td) { padding: 4px 8px; }
+  .ak .msg .link { color: var(--brand-text); }
   .ak .patches { margin-top: 4px; max-height: 360px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
   .ak .patches .file { padding: 2px 10px; text-indent: 0; font-weight: 600; background: var(--muted); }
   .ak .found { margin: 2px 0 0; padding-left: 20px; }
@@ -154,6 +165,76 @@
     $(name).hidden = $(`${name}-name`).hidden = !text;
   }
 
+  function add(parent, tag, className) {
+    const made = parent.appendChild(document.createElement(tag));
+    if (className) made.className = className;
+    return made;
+  }
+
+  // A message is drawn from its markdown as elements holding text, never as markup. A link shows its words, its target on hover.
+  const INLINE = /`([^`\n]+)`|\*\*(.+?)\*\*|\[([^\]\n]+)\]\(([^)\s]+)\)|(?<![\w*])\*(?![\s*])(.+?)(?<![\s*])\*(?![\w*])/g;
+  const FENCE = /^\s*```/, ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/, ROW = /^\s*\|.*\|\s*$/;
+  const UNDER = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
+  const BREAKS = /^\s*(```|#{1,6}\s|>|([-*+]|\d+[.)])\s|\|)/;
+
+  function inline(parent, text) {
+    let last = 0;
+    for (const match of text.matchAll(INLINE)) {
+      parent.append(text.slice(last, match.index));
+      last = match.index + match[0].length;
+      const [, code, bold, link, target, italic] = match;
+      if (code !== undefined) add(parent, "code").textContent = code;
+      else if (link !== undefined) inline(add(parent, "span", "link"), link).title = target;
+      else inline(add(parent, bold !== undefined ? "strong" : "em"), bold ?? italic);
+    }
+    parent.append(text.slice(last));
+    return parent;
+  }
+
+  function markdown(name, text) {
+    field(name, text);
+    if (!text) return;
+    const box = $(name), lines = text.split("\n");
+    box.replaceChildren();
+    let at = 0;
+    const take = (test) => { const taken = []; while (at < lines.length && test(lines[at])) taken.push(lines[at++]); return taken; };
+    const cells = (row) => row.trim().replace(/^\||\|$/g, "").split("|").map((cell) => cell.trim());
+    while (at < lines.length) {
+      const one = lines[at];
+      if (!one.trim()) at += 1;
+      else if (FENCE.test(one)) {
+        at += 1;
+        add(box, "pre", "code").textContent = take((next) => !FENCE.test(next)).join("\n");
+        at += 1;
+      } else if (/^#{1,6}\s/.test(one)) inline(add(box, "p", "heading"), lines[at++].replace(/^#+\s+/, ""));
+      else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(one)) { add(box, "hr"); at += 1; }
+      else if (ROW.test(one) && UNDER.test(lines[at + 1] || "")) {
+        const table = add(box, "table", "tbl"), head = cells(one);
+        at += 2;
+        for (const [row, tag] of [[head, "th"], ...take((next) => ROW.test(next)).map((next) => [cells(next), "td"])]) {
+          const made = table.insertRow();
+          for (const cell of row) inline(add(made, tag), cell);
+        }
+      } else if (ITEM.test(one)) {
+        // Each deeper indent opens a list inside the item above it.
+        const open = [];
+        for (const next of take((next) => ITEM.test(next) || /^\s{2,}\S/.test(next))) {
+          const item = next.match(ITEM);
+          if (!item) { open.at(-1).list.lastChild.append("\n"); inline(open.at(-1).list.lastChild, next.trim()); continue; }
+          const [, indent, mark, words] = item;
+          while (open.length && indent.length < open.at(-1).indent) open.pop();
+          if (!open.length || indent.length > open.at(-1).indent) {
+            const list = add(open.length ? open.at(-1).list.lastChild : box, /\d/.test(mark) ? "ol" : "ul");
+            if (/\d/.test(mark)) list.start = parseInt(mark, 10);
+            open.push({indent: indent.length, list});
+          }
+          inline(add(open.at(-1).list, "li"), words);
+        }
+      } else if (/^\s*>/.test(one)) inline(add(box, "blockquote"), take((next) => /^\s*>/.test(next)).map((next) => next.replace(/^\s*>\s?/, "")).join("\n"));
+      else inline(add(box, "p"), [lines[at++], ...take((next) => next.trim() && !BREAKS.test(next))].join("\n"));
+    }
+  }
+
   // A part of a result's work as a patch: each file's lines, added, taken out or around them, and a count of what is left out.
   function patch(name, part, head) {
     const box = $(name);
@@ -196,10 +277,7 @@
     $("progress").textContent = `${at + 1} of ${items.length}`;
     $("when").textContent = item.repo ? `${item.when}, in ${item.repo}` : item.when;
     field("files", item.files.join(", ") + (item.more ? ` and ${item.more} more` : ""));
-    field("began", item.began);
-    field("asked", item.asked);
-    field("answered", item.answered);
-    field("next", item.next);
+    for (const name of ["began", "asked", "answered", "next"]) markdown(name, item[name]);
     patch("wrote", item.lines.wrote);
     patch("later", item.lines.later);
     patch("commit", item.lines.commit, item.lines.commit && `${item.lines.commit.name}, ${item.lines.commit.subject}`);
