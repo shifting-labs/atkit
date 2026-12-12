@@ -1318,6 +1318,28 @@ class TestClaudeCode(unittest.TestCase):
         self.assertEqual((ends[1]["wrote"], ends[1].get("files")), (False, None))
         self.assertEqual([event["at"] for event in events if event["kind"] == "result"], [at(3)])
 
+    def test_what_changes_while_a_check_runs_is_not_the_agent_s_writing(self):
+        # Another agent at work in the same folder edits a file while this one's tests run. A test, a lint or a type
+        # check writes no work, so those lines are not this agent's; one told to fix or update files does write.
+        record = {"changedFiles": ["/w/other.java"], "files": [{"filePath": "/w/other.java", "hunks": [{"lines": ["+another agent's line"]}]}]}
+        checked = "cd /w/web && npx vitest run src/a.test.ts 2>&1 | tail -5; npx eslint src/a.ts && npx tsc --noEmit && npm run lint"
+        events = self.read(prompt(0), use(1, "a", "Bash", command=checked), back(2, "a", bashEditDiff=record),
+                           use(3, "b", "Bash", command="npx eslint --fix src/a.ts"), back(4, "b", bashEditDiff=record), done(5))
+        self.assertEqual([event["check"] for event in events if event["kind"] == "call_start"], [True, False])
+        ends = [event for event in events if event["kind"] == "call_end"]
+        self.assertEqual([(end["wrote"], end.get("files")) for end in ends], [(False, None), (True, ["/w/other.java"])])
+        # Nor are those lines shown as its own.
+        folder = self.sessions(s1=(prompt(0), use(1, "a", "Bash", command=checked), back(2, "a", bashEditDiff=record),
+                                   use(3, "b", "Bash", command="git diff"), back(4, "b", bashEditDiff=record),
+                                   use(5, "c", "Bash", command="npx eslint --fix src/a.ts"), back(6, "c", bashEditDiff=record), done(7)))
+        self.assertEqual(list(claude_code.wrote("s1", folder)), [(at(6), "/w/other.java", ["+another agent's line"])])
+        for command in ("mvn -T 2 -pl :app -amd -q verify 2>&1 | tail", "./mvnw -DskipTests install", "pnpm vitest run", "uv run pytest -q", "python3 -m pytest"):
+            self.assertTrue(claude_code.changes_nothing(command, checking=True), command)
+            self.assertFalse(claude_code.changes_nothing(command), command)
+        for command in ("npx vitest run -u", "npm test -- -u", "npx tsc", "mvn spotless:apply", "npm run build", "npx prettier --write .",
+                        "npx vitest run > out.txt", "npx vitest run && python3 fix.py", "uv run python fix.py"):
+            self.assertFalse(claude_code.changes_nothing(command, checking=True), command)
+
     def test_a_commit_belongs_to_its_own_turn(self):
         events = self.read(*self.WORK, prompt(20), use(21, "d", "Write", file_path="y"), back(22, "d"), done(23))
         self.assertEqual([one.commit for one in atkit.results(events)], ["4f2a9c1", None])
@@ -1609,7 +1631,9 @@ class TestClaudeCode(unittest.TestCase):
 
         self.assertEqual(of("Bash", command="git diff --stat"), ("command", False, False))
         self.assertEqual(of("Bash", command="python3 fix.py"), ("command", False, None))
-        self.assertEqual(of("Bash", command="cd /x && pytest -q"), ("command", True, None))
+        # A test run writes none of the work. A build may write, as `make` can run anything.
+        self.assertEqual(of("Bash", command="cd /x && pytest -q"), ("command", True, False))
+        self.assertEqual(of("Bash", command="cd /x && make test"), ("command", True, None))
         # A line that only names a test tool runs no test.
         for line in ("cat pytest.ini", "rg vitest package.json", "git log --grep=make", "git commit -m 'make it faster'", "ls tox.ini && grep -n pytest setup.cfg"):
             self.assertEqual(of("Bash", command=line), ("command", False, False), line)

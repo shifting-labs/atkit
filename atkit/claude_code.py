@@ -50,6 +50,16 @@ READING = frozenset("[ cat cd cmp cut diff echo egrep fgrep grep head ls nl prin
 GIT = frozenset("add blame cat-file commit describe diff grep log ls-files ls-tree merge-base push rev-list rev-parse shortlog show status".split())
 # What writes a file or runs a program. Git also takes the start of a long option's name, and -O in a row of short ones.
 WRITING = ("--output", "--exec", "--ext-diff", "--open-files-in-pager", "--receive-pack")
+# A test, a lint or a type check writes no file of the work unless an option tells it to. What changes while one runs,
+# often for minutes, is another's doing: a person's, or another agent's at work in the same folder.
+# ponytail: the usual runners, alone or after npx, npm, pnpm, yarn, uv run or python -m, and Maven's own phases. A
+# package's script is taken by its name. Add one when its runs are read as writing.
+TESTERS = frozenset("eslint jest mypy pytest tsc vitest".split())
+SCRIPTS = frozenset("lint test typecheck".split())
+PHASES = frozenset("clean compile install package test test-compile validate verify".split())
+VALUED = frozenset("-T --threads -pl --projects -rf --resume-from -f --file -P --activate-profiles -s --settings".split())  # Maven's, with a word after
+REWRITES = re.compile(r"--fix|--write|--update|-u$")
+LEADS = frozenset("mvn mvnw npm npx pnpm yarn bunx uv python python3".split()) | TESTERS
 # The next piece of a command line: a word with its quotes, or what stands between two words. A mark inside quotes or
 # after a backslash is a part of its word. In $'...' a backslash means something else, so that is no piece.
 PIECE = re.compile(r"""[ \t]*(?:(?P<mark>[();<>|&\n]+)|(?P<word>(?:[^\s();<>|&'"\\$]|\$(?!')|\\[^\r\n]|'[^']*'|"(?:[^"\\]|\\.)*")+))""", re.DOTALL)
@@ -106,9 +116,10 @@ def own(path):
     return Path(path).is_absolute() and Path(path).is_relative_to(HOME.parent)
 
 
-def changes_nothing(command):
+def changes_nothing(command, checking=False):
     """Whether a command line plainly changes no file of the work. It may have written wherever that is not plain: with
-    a program that is not listed, a command inside another, a function, a loop, a setting, or output to a file."""
+    a program that is not listed, a command inside another, a function, a loop, a setting, or output to a file. With
+    `checking`, a test, a lint or a type check changes nothing too."""
     command = PART.sub(lambda part: "text" if part["end"] else part[0], command).strip(" \t")
     # A here-document whose end mark is quoted is only text: the shell works nothing out in it. Any other is read on.
     command = HEREDOC.sub(lambda text: text[1] + text[4] if text[2] else text[0], command)
@@ -132,7 +143,7 @@ def changes_nothing(command):
             redirect = None
         elif word:
             # A comment can hold a quote, which would hide the line after it.
-            if word.startswith("#") or not line and word not in READING | {"git", "sed"}:
+            if word.startswith("#") or not line and word not in READING | {"git", "sed"} and not (checking and Path(word).name in LEADS):
                 return False
             line += shlex.split(word)
         elif set(mark) & set("()<>"):
@@ -143,7 +154,29 @@ def changes_nothing(command):
             lines.append(line)
             line = []
     lines = [one for one in [*lines, line] if one]
-    return bool(lines) and not redirect and all(map(harmless, lines))
+    return bool(lines) and not redirect and all(tests_only(one) if Path(one[0]).name in LEADS else harmless(one) for one in lines)
+
+
+def tests_only(words):
+    """Whether one command runs a test, a lint or a type check that writes no file of the work."""
+    name, *rest = words
+    name = Path(name).name
+    if any(REWRITES.match(one) or UNCLEAR.match(one) for one in rest):
+        return False
+    if name in ("mvn", "mvnw"):
+        # A number alone is a count of threads, or the 2 of 2>&1.
+        goals = [one for at, one in enumerate(rest) if not one.startswith("-") and not one.isdigit() and not (at and rest[at - 1] in VALUED)]
+        return bool(goals) and set(goals) <= PHASES
+    if name in ("npx", "bunx"):
+        name, *rest = rest or [""]
+    elif name in ("npm", "pnpm", "yarn"):
+        rest = rest[1:] if rest[:1] in (["run"], ["exec"]) else rest
+        if rest[:1] and rest[0] in SCRIPTS:
+            return True
+        name, *rest = rest if rest and name != "npm" else [""]
+    elif name == "uv" and rest[:1] == ["run"] or name.startswith("python") and rest[:1] == ["-m"]:
+        name, *rest = rest[1:] or [""]
+    return name in TESTERS and (name != "tsc" or "--noEmit" in rest)
 
 
 def harmless(words):
@@ -406,12 +439,14 @@ def wrote(task, folder=None):
             if not isinstance(block, dict):
                 continue
             if block.get("type") == "tool_use" and isinstance(block.get("input"), dict):
-                target = block["input"].get("file_path")
-                calls[block.get("id")] = (block.get("name"), target if isinstance(target, str) else None)
+                target, command = block["input"].get("file_path"), str(block["input"].get("command") or "")
+                # What changed while a command that writes nothing ran, something else wrote.
+                calls[block.get("id")] = (block.get("name"), target if isinstance(target, str) else None,
+                                          block.get("name") == "Bash" and changes_nothing(command, checking=True))
             elif block.get("type") == "tool_result" and block.get("tool_use_id") in calls:
-                tool, target = calls.pop(block["tool_use_id"])
+                tool, target, unchanged = calls.pop(block["tool_use_id"])
                 outcome = entry.get("toolUseResult") if isinstance(entry.get("toolUseResult"), dict) else {}
-                for path, done in ({} if block.get("is_error") else touched(tool, target, outcome)).items():
+                for path, done in ({} if block.get("is_error") or unchanged else touched(tool, target, outcome)).items():
                     lines = patched(done)
                     if lines:
                         yield datetime.fromisoformat(str(entry["timestamp"])), path, lines
@@ -460,7 +495,7 @@ def session(task, paths):
                     running.add(block["tool_use_id"])
                     continue
                 # The harness also records the files that changed while a command ran. Where the command plainly changes
-                # nothing, as `git diff` does, something else changed them.
+                # nothing, as `git diff` or a test run does, something else changed them.
                 # A call that wrote only the agent's own notes wrote no work.
                 named = touched(tool, target, outcome)
                 work = {path: done for path, done in named.items() if not own(path)}
@@ -499,7 +534,8 @@ def session(task, paths):
                 command = str(inputs.get("command") or "")
                 if block.get("name") == "Bash":
                     name, harmless_line = program(command), changes_nothing(command)
-                    calls[block["id"]] = ("Bash", name == "git" and " commit" in command, None, bool(inputs.get("run_in_background")), harmless_line)
+                    calls[block["id"]] = ("Bash", name == "git" and " commit" in command, None, bool(inputs.get("run_in_background")),
+                                          harmless_line or changes_nothing(command, checking=True))
                     # Such a line can name a test tool, as a search or a commit's message does, and runs no test.
                     yield event("call_start", at, id=block["id"], type="command", name=name, line=command, check=checks(command) and not harmless_line)
                 else:

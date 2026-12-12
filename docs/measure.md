@@ -185,11 +185,13 @@ once, in the session that logged it, so the same work is not counted again.
 A shell command counts as one that wrote nothing only where that is plain: it reads, or it adds, commits or pushes
 with Git, and sends no output to a file, unless that file lies in the agent's own folder, as a note does. Such a command is no test either, even when it names a test tool, as
 `cat pytest.ini` does. The text a command hands a program, as `cat > notes.md <<EOF` does, is no command either:
-a test tool named in it runs nothing. Any other command may have written. So may an agent that the agent starts.
+a test tool named in it runs nothing. A test, a lint or a type check, such as `npx vitest run`, `npx tsc --noEmit` or
+`mvn verify`, writes none of the work either, unless an option such as `--fix`, `--write` or `-u` tells it to. Any
+other command may have written. So may an agent that the agent starts.
 
 Claude Code records the files that changed while a command ran, with the lines of each where it has room for them, and
-AtKit takes those as the command's writes. A command that plainly wrote nothing, such as `git diff`, wrote none of
-them: something else changed them while it ran.
+AtKit takes those as the command's writes. A command that wrote none of the work, such as `git diff` or a test run,
+wrote none of them: something else changed them while it ran, such as another agent at work in the same folder.
 
 A build or a test sent to the background returns at once, before its outcome is known. Its call ends where the
 harness's notice says how it went, and until that notice comes it is not counted. A command that was stopped neither
