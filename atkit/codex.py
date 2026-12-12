@@ -158,6 +158,20 @@ def edits(changes):
     return {name: value for name, value in fields.items() if value or name == "files"}
 
 
+def patched(change):
+    """The text of one file's change, as the lines of a patch, as `claude_code.patched` gives them."""
+    if change.get("type") in ("add", "delete"):
+        sign = "+" if change["type"] == "add" else "-"
+        return [sign + line for line in str(change.get("content") or "").split("\n")]
+    lines = []
+    for line in str(change.get("unified_diff") or "").split("\n"):
+        if line.startswith("@@"):
+            lines += ["@@"] * bool(lines)
+        elif line[:1] in ("+", "-", " ") and line[:3] not in ("+++", "---"):
+            lines.append(line)
+    return lines
+
+
 def text(content):
     """The words of a message's content, or None where it holds none."""
     parts = content if isinstance(content, list) else [content]
@@ -257,6 +271,23 @@ def spoken(task, folder=None):
                 yield turns, "agent", text(item.get("content"))
             elif item.get("type") == "UserMessage":
                 yield turns, "person" if person else "start", text(item.get("content"))
+
+
+def wrote(task, folder=None):
+    """What each change of a session wrote, in order, as `claude_code.wrote` gives it."""
+    members = sessions(*filter(None, [folder])).get(task, [])
+    streams, seen = (entries(path, False) for path, _ in members), set()
+    for entry, _ in heapq.merge(*streams, key=lambda pair: str(pair[0]["timestamp"])):
+        payload = entry["payload"]
+        item = payload.get("item") if payload.get("type") == "item_completed" and isinstance(payload.get("item"), dict) else {}
+        if item.get("type") != "FileChange" or item.get("status") != "completed" or not isinstance(item.get("changes"), dict) or str(item.get("id")) in seen:
+            continue
+        seen.add(str(item.get("id")))
+        at = datetime.fromisoformat(str(moment(payload.get("completed_at_ms"), entry["timestamp"])))
+        for path, change in item["changes"].items():
+            lines = patched(change) if isinstance(change, dict) else []
+            if lines:
+                yield at, str(change.get("move_path") or path), lines
 
 
 def said(task, turn, folder=None):

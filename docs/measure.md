@@ -246,7 +246,11 @@ atkit ui --days 3
 
 `atkit ui` opens AtKit's page in your browser. Its Labelling screen reads the agents' logs the first time it is opened,
 which can take a few minutes. It shows 30 results one at a time, without AtKit's label, and you press
-Kept, Not kept or Cannot tell. Each answer is saved at once in `~/.atkit/labels.json`, so you can stop and
+Kept, Not kept or Cannot tell. Each result comes with what was asked, what the agent said at the end and what you
+said next, each whole, and with the lines it wrote, those written later in the task before its commit, and its
+commit's own change to the same files, with what AtKit found of them: its commit, how many of its lines were taken
+out again, and whether its commit reached the main branch as it was. You see what the label rests on, but not the
+label. Each answer is saved at once in `~/.atkit/labels.json`, so you can stop and
 come back; `--labels` names another file. When every result has an answer, the page shows how often you and AtKit
 agree, with a range, a count for every pair of labels, and each result with both labels and why AtKit labelled it
 so: each signal in turn, with what it rests on, and the step of the rule that gave the label. Where the judge read
@@ -276,9 +280,10 @@ share, low, high, pairs = atkit.agreement(results, given)
 count for every pair of labels. A result's `key` is its task and its time, so the answers outlive a change of the
 rule and can be scored again.
 
-A host shows a result without its label, its signals and its commit. `result.files` and `result.repo` say what it
-wrote and where, and `atkit.claude_code.said` gives the start of what was asked, what the agent said at the end and
-what the person said next, read from the agent's log when it is shown. Where no person had asked, as when another
+A host shows a result without its label. `result.files` and `result.repo` say what it wrote and where,
+`atkit.claude_code.said` gives what was asked, what the agent said at the end and what the person said next, and
+`atkit.claude_code.wrote` gives the text of what each call wrote, each read from the agent's log when it is shown.
+`atkit.codex` has both for Codex. Where no person had asked, as when another
 session starts a task, it gives the words the task began with. What the harness puts around a person's own words is
 left out.
 

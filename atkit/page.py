@@ -18,6 +18,8 @@ from atkit.out import replace
 
 BAR = 80  # the agreement, in percent, at which AtKit's labels count as matching a person's
 NAMED = 6  # the files named for a result
+LINES = 400  # the most lines of a patch shown for one part of a result
+FOUND = ("commit", "again", "merged")  # what AtKit found of a result's lines and commit, shown before it is labelled
 MOST = 10_000  # the bytes the page may send in one answer
 BUSY_EVERY = 10  # the seconds a page waits before it asks again whether the machine is busy
 ASSETS = {"atkit.css": "text/css; charset=utf-8", "atkit.js": "text/javascript; charset=utf-8", "geist.woff2": "font/woff2", "geist-mono.woff2": "font/woff2"}
@@ -49,12 +51,35 @@ def decision(share, low, high):
     return "match" if low >= BAR else "do not match" if high < BAR else "not clear"
 
 
+def patches(text):
+    """A patch as git prints it, as [{"file", "lines"}], each line marked as `sources.wrote` marks it."""
+    found = []
+    for line in text.split("\n"):
+        if line.startswith("diff --git "):
+            found.append({"file": line.rsplit("/", 1)[-1], "lines": []})
+        elif found and line.startswith("@@"):
+            found[-1]["lines"] += ["@@"] * bool(found[-1]["lines"])
+        elif found and line[:1] in ("+", "-", " ") and line[:3] not in ("+++", "---"):
+            found[-1]["lines"].append(line)
+    return found
+
+
+def capped(parts, most=LINES):
+    """Parts of a patch, up to `most` lines in all, and how many lines are left out."""
+    shown, room = [], most
+    for one in parts:
+        if room > 0:
+            shown.append({**one, "lines": one["lines"][:room]})
+        room -= len(one["lines"])
+    return {"parts": shown, "more": max(0, -room)}
+
+
 class Check:
     """The check of AtKit's labels by hand. The sample is drawn once and saved in a file with the person's answers, so the
     person can stop and go on later, and a rule can change and be scored again without labelling again. The file holds
     each result's task, its time and the answer: no path and no text."""
 
-    def __init__(self, results, path, said=None, size=labels.SIZE):
+    def __init__(self, results, path, said=None, size=labels.SIZE, wrote=None):
         self.results, self.path, self.lock = list(results), Path(path), threading.Lock()
         self.saved = load(self.path)
         if not self.saved["drawn"]:
@@ -66,6 +91,33 @@ class Check:
         self.shown = [by_key[key] for key in self.saved["drawn"] if key in by_key]
         # What was said around a result is read once, from the agent's log, and saved in memory alone.
         self.said = {one.key: tuple(said(one.task, one.turn)) if said else () for one in self.shown}
+        # So is what each wrote, from the log, and what became of it, from the log and the repository.
+        written = {task: list(wrote(task)) if wrote else [] for task in {one.task for one in self.shown}}
+        self.lines = {one.key: self.lines_of(one, written[one.task]) for one in self.shown}
+
+    def lines_of(self, one, written):
+        """The lines a result wrote, those later calls of its task wrote in its files up to its commit, and its commit's
+        own change to them, each as {"parts": [{"file", "lines"}], "more": lines left out}. `written` is what each call
+        of its task wrote, as `sources.wrote` gives it."""
+        since = max((other.at for other in self.results if other.task == one.task and other.at < one.at), default=None)
+        until = kept.committed(one.repo, one.commit) if one.repo and one.commit else None
+        files = set(one.files)
+
+        def part(start, end):
+            parts = []
+            for at, path, lines in written:
+                if path in files and (start is None or at > start) and (end is None or at <= end):
+                    if parts and parts[-1]["file"] == Path(path).name:
+                        parts[-1]["lines"] += ["@@", *lines]
+                    else:
+                        parts.append({"file": Path(path).name, "lines": list(lines)})
+            return capped(parts)
+        found = {"wrote": part(since, one.at), "later": part(one.at, until)}
+        if until:
+            names = [name for name in (kept.inside(one.repo, path) for path in files) if name]
+            found["commit"] = {"name": one.commit[:10], "subject": kept.git(one.repo, "log", "-1", "--format=%s", one.commit)[1].strip(),
+                               **capped(patches(kept.git(one.repo, "show", "--format=", "--unified=1", one.commit, "--", *names)[1] if names else ""))}
+        return found
 
     def told(self, one):
         """What a person is told of a result whoever made what of it: when it was, where, and the names of its files."""
@@ -74,9 +126,10 @@ class Check:
                 "files": names[:NAMED], "more": max(0, len(names) - NAMED)}
 
     def items(self):
-        """The results to label and the answers given so far. Nothing AtKit made of a result is here: not its label,
-        its signals or its commit."""
-        asked = [{**self.told(one), **dict(zip(("asked", "answered", "next", "began"), self.said[one.key]))} for one in self.shown]
+        """The results to label and the answers given so far, each with the lines it wrote and what became of them, as
+        AtKit found it. Its label is not here, nor the step of the rule that gave it."""
+        asked = [{**self.told(one), **dict(zip(("asked", "answered", "next", "began"), self.said[one.key])), "lines": self.lines[one.key],
+                  "found": {name: one.why[name] for name in FOUND if name in one.why}} for one in self.shown]
         given = {one.key: self.saved["labels"][one.key] for one in self.shown if one.key in self.saved["labels"]}
         return {"items": asked, "given": given, "gone": len(self.saved["drawn"]) - len(self.shown)}
 

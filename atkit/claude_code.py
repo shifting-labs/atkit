@@ -8,6 +8,7 @@ outcomes, command lines and the paths of written files are taken, and lines only
 file content goes into an event, except a commit's name read from the line `git commit` prints. `said` alone reads what
 was said, to show it back to the person who said it and keep it nowhere."""
 
+from datetime import datetime
 import glob
 import heapq
 import json
@@ -59,7 +60,6 @@ PART = re.compile(r"""(?<!\S)["]\$\(cat <<'(?P<end>\w+)'\n(?!-)(?:(?!(?P=end)\n)
 WORKED_OUT = re.compile(r"`|\$[(\[]|\$\{(?!\w+\})")
 # A word that the shell can turn into an option, or into more than one word.
 UNCLEAR = re.compile(r"\$|-.*\$|.*\{.*(?:,|\.\.)", re.DOTALL)
-SHOWN = 300  # how much of a message is shown back to the person who labels a result
 LATER = 5  # how many of a person's messages after a result the judge reads
 # The notice the harness sends when a command it ran in the background is over. The call's id and the status come first
 # and are the harness's own; the summary after them quotes words the agent wrote, so the exit code is read at its end.
@@ -170,6 +170,18 @@ def touched(tool, target, outcome):
     found.update({one["filePath"]: {"structuredPatch": one.get("hunks")} for one in record.get("files") or ()
                   if isinstance(one, dict) and isinstance(one.get("filePath"), str)})
     return found
+
+
+def patched(outcome):
+    """The text of an edit, as the lines of a patch: each marked "+", "-" or " ", and "@@" between two places in the file.
+    A file that was created has no patch: all of its lines were added."""
+    lines = []
+    for hunk in outcome.get("structuredPatch") or ():
+        if isinstance(hunk, dict):
+            lines += ["@@"] * bool(lines) + [line for line in hunk.get("lines") or () if isinstance(line, str)]
+    if not lines and isinstance(outcome.get("content"), str):
+        lines = ["+" + line for line in outcome["content"].split("\n")]
+    return lines
 
 
 def changes(files):
@@ -311,7 +323,7 @@ def spoken(task, folder=None):
 
 
 def heard(spoken, turn):
-    """What was said around a turn, each cut short, as (asked, answered, next, began): the last message a person sent
+    """What was said around a turn, each whole, as (asked, answered, next, began): the last message a person sent
     at or before the turn, the agent's closing words in it, the person's first message after it, and, where no person
     had asked, the words the task began with, as when another session starts one. Each is None where none was said."""
     asked = answered = after = began = None
@@ -328,7 +340,7 @@ def heard(spoken, turn):
             after = said
             break
         asked = said
-    return tuple(" ".join(one.split())[:SHOWN] if one is not None else None for one in (asked, answered, after, None if asked else began))
+    return tuple(one.strip() if one is not None else None for one in (asked, answered, after, None if asked else began))
 
 
 def followed(spoken, turn, until=None, most=LATER):
@@ -359,6 +371,27 @@ def said(task, turn, folder=None):
 def later(task, turn, until=None, folder=None):
     """What the person asked for, and their messages after a turn, whole, as `followed` gives them: for the judge."""
     return followed(spoken(task, folder), turn, until)
+
+
+def wrote(task, folder=None):
+    """What each call of a session wrote, in order, as (time, path, the lines of its patch): to show a person the lines a
+    result wrote and what became of them. It is read only when they are shown, and kept nowhere."""
+    calls = {}
+    for entry in once(sorted(Path(folder or HOME).rglob(glob.escape(task) + ".jsonl"))):
+        content = entry["message"].get("content")
+        for block in content if isinstance(content, list) and not copied(entry, task) else ():
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use" and isinstance(block.get("input"), dict):
+                target = block["input"].get("file_path")
+                calls[block.get("id")] = (block.get("name"), target if isinstance(target, str) else None)
+            elif block.get("type") == "tool_result" and block.get("tool_use_id") in calls:
+                tool, target = calls.pop(block["tool_use_id"])
+                outcome = entry.get("toolUseResult") if isinstance(entry.get("toolUseResult"), dict) else {}
+                for path, done in ({} if block.get("is_error") else touched(tool, target, outcome)).items():
+                    lines = patched(done)
+                    if lines:
+                        yield datetime.fromisoformat(str(entry["timestamp"])), path, lines
 
 
 def session(task, paths):

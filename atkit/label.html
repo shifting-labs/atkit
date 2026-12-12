@@ -30,6 +30,10 @@
   .ak .why q { display: block; margin-top: 2px; font-style: italic; }
   .ak .rule { font-weight: 600; }
   .ak .differs { color: var(--warning-text); }
+  .ak dd.msg { max-height: 240px; overflow: auto; }
+  .ak .patches { margin-top: 4px; max-height: 360px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+  .ak .patches .file { padding: 2px 10px; text-indent: 0; font-weight: 600; background: var(--muted); }
+  .ak .found { margin: 2px 0 0; padding-left: 20px; }
 </style>
 </head>
 <body>
@@ -71,10 +75,14 @@
       <dl>
         <dt>When and where</dt><dd id="when"></dd>
         <dt id="files-name">Files it changed</dt><dd id="files" class="mono cap"></dd>
-        <dt id="began-name">The task began with</dt><dd id="began"></dd>
-        <dt id="asked-name">You asked</dt><dd id="asked"></dd>
-        <dt id="answered-name">The agent said at the end</dt><dd id="answered"></dd>
-        <dt id="next-name">You said next</dt><dd id="next"></dd>
+        <dt id="began-name">The task began with</dt><dd id="began" class="msg"></dd>
+        <dt id="asked-name">You asked</dt><dd id="asked" class="msg"></dd>
+        <dt id="answered-name">The agent said at the end</dt><dd id="answered" class="msg"></dd>
+        <dt id="next-name">You said next</dt><dd id="next" class="msg"></dd>
+        <dt id="wrote-name">The lines it wrote</dt><dd id="wrote"></dd>
+        <dt id="later-name">Lines written later in the task, before its commit</dt><dd id="later"></dd>
+        <dt id="commit-name">Its commit, in these files</dt><dd id="commit"></dd>
+        <dt id="found-name">What AtKit found</dt><dd id="found"></dd>
       </dl>
     </div>
     <p class="ask">Was this work kept? <span class="muted">Kept means what the agent left stayed as it was. Not kept means it had to be fixed, redone or thrown away.</span></p>
@@ -84,7 +92,7 @@
       <button type="button" class="btn btn-outline" data-label="not clear">Cannot tell<kbd class="kbd">U</kbd></button>
       <button type="button" class="btn btn-ghost" id="back">Back</button>
     </div>
-    <p class="muted cap ask">AtKit's own label is hidden until you have answered them all. Each answer is saved at once, so you can stop and come back.</p>
+    <p class="muted cap ask">AtKit's own label is hidden until you have answered them all, though what it found of the lines and the commit is shown. Each answer is saved at once, so you can stop and come back.</p>
   </section>
 
   <section id="done" hidden>
@@ -146,6 +154,43 @@
     $(name).hidden = $(`${name}-name`).hidden = !text;
   }
 
+  // A part of a result's work as a patch: each file's lines, added, taken out or around them, and a count of what is left out.
+  function patch(name, part, head) {
+    const box = $(name);
+    box.replaceChildren();
+    const has = Boolean(part && part.parts.length);
+    box.hidden = $(`${name}-name`).hidden = !has;
+    if (!has) return;
+    const count = (sign) => part.parts.reduce((sum, one) => sum + one.lines.filter((text) => text[0] === sign).length, 0);
+    line(box, `${head ? `${head}. ` : ""}${count("+")} added, ${count("-")} taken out${part.more ? `; ${part.more} more lines not shown` : ""}.`, "cap");
+    const lines = box.appendChild(document.createElement("div"));
+    lines.className = "patches diff";
+    for (const one of part.parts) {
+      const file = lines.appendChild(document.createElement("div"));
+      file.className = "file";
+      file.textContent = one.file;
+      for (const text of one.lines) {
+        const row = lines.appendChild(document.createElement("div"));
+        row.className = text === "@@" ? "hunk" : text[0] === "+" ? "add" : text[0] === "-" ? "del" : "";
+        row.textContent = text === "@@" ? "…" : text || " ";
+      }
+    }
+  }
+
+  function found(item) {
+    const list = $("found");
+    list.replaceChildren();
+    const steps = STEPS.filter(([name]) => item.found[name]);
+    list.hidden = $("found-name").hidden = !steps.length;
+    const made = list.appendChild(document.createElement("ul"));
+    made.className = "found cap";
+    for (const [name, title] of steps) {
+      const step = made.appendChild(document.createElement("li"));
+      step.appendChild(document.createElement("span")).textContent = `${title}: `;
+      step.append(item.found[name]);
+    }
+  }
+
   function draw() {
     const item = items[at];
     $("progress").textContent = `${at + 1} of ${items.length}`;
@@ -155,6 +200,10 @@
     field("asked", item.asked);
     field("answered", item.answered);
     field("next", item.next);
+    patch("wrote", item.lines.wrote);
+    patch("later", item.lines.later);
+    patch("commit", item.lines.commit, item.lines.commit && `${item.lines.commit.name}, ${item.lines.commit.subject}`);
+    found(item);
     for (const button of document.querySelectorAll("[data-label]")) button.setAttribute("aria-pressed", String(given[item.key] === button.dataset.label));
     $("back").disabled = at === 0;
     show("label");

@@ -17,7 +17,7 @@ def sample(results, size=SIZE, seed=SEED):
     """The results for a person to label: half from those AtKit calls kept and half from those it says did not, in
     a mixed order, so the person cannot tell AtKit's label from where a result stands. A side with too few is made up
     from the other. Results AtKit could not decide are left out: there is no label of its own to check. A host shows
-    a result without its label, its signals and its commit."""
+    a result without its label."""
     rng = random.Random(seed)
     sides = [sorted((one for one in results if one.label == name), key=lambda one: one.key) for name in DECIDED]
     for side in sides:

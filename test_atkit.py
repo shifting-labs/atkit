@@ -1258,6 +1258,15 @@ class TestClaudeCode(unittest.TestCase):
         # No text of the file is in the events, only fingerprints.
         self.assertNotIn("line of code", json.dumps(events, default=str))
 
+    def test_the_text_of_what_each_call_wrote_is_read_to_be_shown(self):
+        patch = [{"oldStart": 1, "lines": [" a line of context", "-the old line of code", "+the new line of code"]}, {"oldStart": 9, "lines": ["+a second place"]}]
+        folder = self.sessions(s1=(prompt(0), use(1, "a", "Edit", file_path="x"), back(2, "a", structuredPatch=patch),
+                                   use(3, "b", "Write", file_path="y"), back(4, "b", structuredPatch=[], content="first\nsecond"),
+                                   use(5, "c", "Edit", file_path="z"), back(6, "c", error=True, structuredPatch=patch), done(7)))
+        self.assertEqual([(when, path, lines) for when, path, lines in claude_code.wrote("s1", folder)],
+                         [(at(2), "x", [" a line of context", "-the old line of code", "+the new line of code", "@@", "+a second place"]), (at(4), "y", ["+first", "+second"])])
+        self.assertEqual(list(claude_code.wrote("s*", folder)), [])
+
     def test_a_command_names_the_files_and_lines_the_harness_saw_it_change(self):
         # The harness lists every file that changed while the command ran, and gives the patch of those it has room for.
         record = {"changedFiles": ["/w/x", "/w/big"], "createdFiles": ["/w/new"], "moreFiles": 1,
@@ -1449,18 +1458,18 @@ class TestClaudeCode(unittest.TestCase):
             return {**done(seconds), "message": {"id": f"say-{seconds}", "stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}}
 
         long = "fix   the\nparser " + "x" * 400
-        cut = ("fix the parser " + "x" * 400)[:claude_code.SHOWN]
         folder = self.sessions(s1=(say(0, "before any turn"), prompt(1), say(2, "a first step"), use(3, "a", "Read", file_path="x"), say(4, "all  done\nhere"),
                                    {**prompt(5), "message": {"role": "user", "content": [{"type": "text", "text": long}]}}, say(6, "second answer"),
                                    use(6, "b", "Read", file_path="x"),  # a call after the agent's last words does not take them away
                                    prompt(7, promptSource="system"), say(8, "the notice answered"), {**prompt(9), "message": {"role": "user", "content": "thanks"}},
                                    # A tool's result is no one's words, whatever note comes along with it.
                                    {**back(10, "a"), "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "a"}, {"type": "text", "text": "a note"}]}}))
-        self.assertEqual(claude_code.said("s1", 1, folder), ("please", "all done here", cut, None))
+        # Each is whole, as it was written.
+        self.assertEqual(claude_code.said("s1", 1, folder), ("please", "all  done\nhere", long, None))
         # A notice the harness sent itself is no one's ask: its turn shows the person's last words before it, and the
         # turn before it shows the person's next words and not the notice.
-        self.assertEqual(claude_code.said("s1", 2, folder), (cut, "second answer", "thanks", None))
-        self.assertEqual(claude_code.said("s1", 3, folder), (cut, "the notice answered", "thanks", None))
+        self.assertEqual(claude_code.said("s1", 2, folder), (long, "second answer", "thanks", None))
+        self.assertEqual(claude_code.said("s1", 3, folder), (long, "the notice answered", "thanks", None))
         self.assertEqual(claude_code.said("s1", 4, folder), ("thanks", None, None, None))
         self.assertEqual(claude_code.said("no-such-session", 1, folder), (None, None, None, None))
         self.assertEqual(claude_code.said("s*", 1, folder), (None, None, None, None))  # a task's name is a name and not a pattern
@@ -1477,9 +1486,9 @@ class TestClaudeCode(unittest.TestCase):
             s2=(typed(0, reminder + "Run the full test of the app", **self.NOTICE), done(1), typed(2, "a notice", **self.NOTICE), done(3), typed(4, "thanks"), done(5)),
             # What came after a turn is not how its task began.
             s3=(typed(0, reminder, **self.NOTICE), done(1), typed(2, "a later notice", **self.NOTICE), done(3)))
-        self.assertEqual(claude_code.said("s1", 1, folder), ("fix the parser", "done", "> quoted still wrong", None))
+        self.assertEqual(claude_code.said("s1", 1, folder), ("fix the parser", "done", "> quoted\n\nstill wrong", None))
         # A message that holds a reminder alone is no one's words: the next one that holds some is.
-        self.assertEqual(claude_code.said("s1", 2, folder), ("fix the parser", "done", "> quoted still wrong", None))
+        self.assertEqual(claude_code.said("s1", 2, folder), ("fix the parser", "done", "> quoted\n\nstill wrong", None))
         self.assertEqual(claude_code.said("s2", 1, folder), (None, "done", "thanks", "Run the full test of the app"))
         self.assertEqual(claude_code.said("s2", 2, folder), (None, "done", "thanks", "Run the full test of the app"))
         self.assertEqual(claude_code.said("s2", 3, folder), ("thanks", "done", None, None))
@@ -1773,6 +1782,7 @@ class TestCodex(unittest.TestCase):
         home = self.home(s1=[*self.WORK, *review, codex_turn(20), codex_words(20, "u2", "UserMessage", "now the docs")])
         self.assertEqual(codex.said("s1", 1, home), ("please fix it", "done, the tests pass", "now the docs", None))
         self.assertEqual(codex.said("s9", 1, home), (None, None, None, None))
+        self.assertEqual([(path, lines) for _, path, lines in codex.wrote("s1", home)], [("app.py", [f"-{LINES[0]}", f"+{LINES[1]}"])])
 
     def test_a_command_line_and_a_change_as_codex_records_them(self):
         self.assertEqual(codex.command(json.dumps(["/bin/zsh", "-lc", "cd /x && pytest -q"])), "cd /x && pytest -q")
@@ -2307,12 +2317,12 @@ class TestJudge(unittest.TestCase):
         self.assertEqual([one.task for one in judge.judge(many, self.said, [self.lane("Judge O", "OpenAI", "x")[0]])], [f"t{number}" for number in range(9)])
 
     def test_each_reader_gives_the_person_s_later_messages_whole(self):
-        long = ("the export breaks on empty files. " * 20).strip()  # longer than the page shows
+        long = ("the export breaks on empty files. " * 20).strip()
         later = [prompt(9 + number, message={"role": "user", "content": f"{number} {long}"}) for number in range(7)]
         folder = TestClaudeCode.sessions(self, s1=(*TestClaudeCode.WORK, *later))
         asked, after = claude_code.later("s1", 1, folder=folder)
         self.assertEqual((asked, len(after), after[0]), ("please", claude_code.LATER, f"0 {long}"))
-        self.assertEqual(claude_code.said("s1", 1, folder)[2], " ".join(f"0 {long}".split())[:claude_code.SHOWN])
+        self.assertEqual(claude_code.said("s1", 1, folder)[2], f"0 {long}")
         self.assertEqual(claude_code.later("s1", 1, until=3, folder=folder), ("please", [f"0 {long}", f"1 {long}"]))  # up to the next result
         # Codex: the person's messages only, not what a review turn started with.
         review = [codex_turn(10, trigger="guardian_review"), codex_words(10, "r1", "UserMessage", "review this"), codex_end(12)]
@@ -2698,16 +2708,28 @@ class TestPage(unittest.TestCase):
         self.assertEqual(self.ask(httpd, "items", Host=f"localhost:{httpd.server_port}")[0], 200)
         self.assertEqual(self.ask(httpd, "answer", sent=b"{}", **{"Content-Type": "text/plain"})[0], 415)
 
-    def test_nothing_atkit_made_of_a_result_is_shown_before_every_answer_is_in(self):
+    def test_each_result_shows_the_lines_it_wrote_and_those_written_after_it(self):
+        results = self.results()
+        app = "/home/someone/project/src/app.py"
+        written = [(at(2), app, ["+new line"]), (at(2), "/elsewhere.py", ["+not its file"]), (at(4), app, ["-new line", "+newer"]), (at(5), app, ["+more"])]
+        # t0's second result: its work began after the first one, at 0. With no repository to read, there is no commit.
+        self.assertEqual(self.check(results).lines_of(results[3], written),
+                         {"wrote": {"parts": [{"file": "app.py", "lines": ["+new line"]}], "more": 0},
+                          "later": {"parts": [{"file": "app.py", "lines": ["-new line", "+newer", "@@", "+more"]}], "more": 0}})
+        printed = "diff --git a/src/app.py b/src/app.py\nindex 1..2 100644\n--- a/src/app.py\n+++ b/src/app.py\n@@ -1,2 +1,2 @@\n a line\n-old\n+new\n@@ -9 +9 @@\n+more\n"
+        self.assertEqual(page.patches(printed), [{"file": "app.py", "lines": [" a line", "-old", "+new", "@@", "+more"]}])
+        self.assertEqual(page.capped([{"file": "a", "lines": ["+1", "+2"]}, {"file": "b", "lines": ["+3"]}], 2), {"parts": [{"file": "a", "lines": ["+1", "+2"]}], "more": 1})
+
+    def test_atkit_s_label_is_not_shown_before_every_answer_is_in(self):
         httpd = self.serve()
         status, body, _ = self.ask(httpd, "items")
         sample = json.loads(body)
         self.assertEqual((status, len(sample["items"]), sample["given"], sample["gone"]), (200, 4, {}, 0))
         for item in sample["items"]:
-            self.assertEqual(set(item), {"key", "when", "repo", "files", "more", "asked", "answered", "next", "began"})
+            self.assertEqual(set(item), {"key", "when", "repo", "files", "more", "asked", "answered", "next", "began", "lines", "found"})
             self.assertEqual((item["repo"], item["files"], item["more"], item["answered"], item["next"]), ("project", ["app.py", "notes.md"], 0, "all done", None))
             self.assertRegex(item["when"], r"^\d{4}-\d\d-\d\d \d\d:\d\d$")
-        for hidden in ("/home/someone", "4f2a9c1", "rewritten", "left alone", "signals", "mine"):
+        for hidden in ("/home/someone", "rewritten", "left alone", "signals", "mine", "rule"):
             self.assertNotIn(hidden, body)
         keys = [item["key"] for item in sample["items"]]
         for key in keys[:3]:

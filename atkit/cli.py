@@ -376,9 +376,10 @@ def main(argv=None):
                         makers.setdefault(event["task"], event["provider"])
                     yield event
             results = list(kept.results(noted(events.read(args.events) if args.events else sources.read(args.days)), args.repo, args.main))
-            # What was said around a result is in the agent's log alone; a folder of events holds none of it.
+            # What was said around a result, and the text of what it wrote, are in the agent's log alone: a folder of events holds neither.
             return page.Check(judged(results, makers) if args.judge else results, args.labels or sources.home() / "labels.json",
-                              None if args.events else sources.said)
+                              None if args.events else sources.said,
+                              wrote=None if args.events else sources.wrote)
         page.serve(page.App(labelled), args.port)
         return 0
     try:

@@ -262,6 +262,16 @@ def said(task, turn):
     return words
 
 
+def wrote(task):
+    """What each call of a session wrote, as the agent's own reader gives it, from the agent's folder that holds it."""
+    for one in sources():
+        if one.kind in READERS and not one.off:
+            found = list(READERS[one.kind].wrote(task, one.folder))
+            if found:
+                return found
+    return []
+
+
 def later(task, turn, until=None):
     """What the person asked for and wrote after a turn, up to the turn `until`, whole, from the agent's folder that
     holds its session."""
