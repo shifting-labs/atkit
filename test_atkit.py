@@ -416,6 +416,22 @@ class TestRepository(unittest.TestCase):
         # The second result wrote notes.txt alone, which no commit touches: the commit of app.py is not its commit.
         self.assertEqual((two.commit, two.found, two.signals["again"]), (None, False, "left alone"))
 
+    def test_a_commit_of_lines_the_log_shows_written_keeps_the_check_after_them(self):
+        code, other = str(self.repo / "app.py"), str(self.repo / "other.py")
+        name = self.commit("work", {"app.py": "def add(a, b):\n    return a + b\n" + "\n".join(LINES[:2]) + "\n"})
+        events, unsure = [message(0), *wrote(10, code, LINES[:2]), *call("pytest", 20, 30, failed=False)], call("python3", 40, 41)
+        (one,) = atkit.results([*events, *unsure, result(commit=name)], repo=self.repo)
+        # The command after the test may have written, but not the work the commit holds: the calls wrote all of it.
+        self.assertEqual(one.signals["check"], "passed")
+        self.assertRegex(one.why["check"], rf"^pytest passed at \d\d:\d\d after the last write at \d\d:\d\d\. Every line {name[:10]} changes was written by then")
+        # Work written after the test that the commit leaves out is not the work it holds; work the commit holds is.
+        self.assertEqual(next(atkit.results([*events, *wrote(50, other, LINES[2:]), result(commit=name)], repo=self.repo)).signals["check"], "passed")
+        self.assertEqual(next(atkit.results([*events, *wrote(50, code, LINES[1:2]), result(commit=name)], repo=self.repo)).signals["check"], "none ran")
+        # A line of the commit that no call wrote, a command's or a person's, leaves it not known.
+        third = self.commit("more", {"app.py": "def add(a, b):\n    return a + b\n" + "\n".join(LINES[:3]) + "\n"})
+        self.assertEqual(next(atkit.results([*events, *unsure, result(commit=third)], repo=self.repo)).signals["check"], "not known")
+        self.assertIsNone(kept.traced(events, self.repo, third, at(100)))
+
     def named(self, *lines):
         """The task of `uncommitted`, with its edit of app.py naming these lines as the ones it added."""
         events = self.uncommitted("app.py")

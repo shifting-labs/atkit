@@ -24,10 +24,12 @@ the machine.
 The last call that could write matters, because a test that ran before it did not see the work as it was left. Where
 nothing says whether a call wrote, a command or a subagent may have, and a tool did not: the tools that write say so.
 When a command or a subagent that may have written comes after the last test, whether that test passed or failed, the
-first signal is not known. A test that failed counts against the work only where the same command line passed before
-the work was last written, so that the work broke it. One that never passed may have failed before the work began, as
-a test broken elsewhere or a command run in the wrong folder does: the tests before it decide, and with none the signal
-is not known.
+first signal is not known. Where every line the work's commit adds or takes out was written by a call the log shows,
+the last of those calls is the last write instead: a test after it saw the work the commit holds, whatever ran after
+the test and whatever was written that the commit leaves out. A test that failed counts against the work only where
+the same command line passed before the work was last written, so that the work broke it. One that never passed may
+have failed before the work began, as a test broken elsewhere or a command run in the wrong folder does: the tests
+before it decide, and with none the signal is not known.
 
 A result is not kept when its commit was reverted, when it was reworked or rewritten, or when the last check that
 counts failed. It is reworked when more than half of the lines it wrote, in the files its commit holds, are gone from

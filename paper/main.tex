@@ -256,6 +256,7 @@ Kept means the work stayed as the agent left it, and not kept means it had to be
 \end{table*}
 
 When a command or a subagent that may have written comes after the last check, nobody knows whether that check saw the work as it was left, and the first signal is not known.
+Where every line the work's commit adds or takes out was written by a call the log shows, the last of those calls is the last write instead: a check after it saw the work the commit holds, whatever ran after the check and whatever was written that the commit leaves out.
 A check that failed counts against the work only where the same command passed before the work was last written, so that the work broke it: one that never passed may have failed before the work began, and the checks before it decide.
 A report that the work is not ready ends no result: what was done before it is a part of the next ready one.
 A result is reworked when more than half of the lines it wrote, in the files its commit holds, are gone from its commit, or from the main branch after a merge that changed it.
@@ -740,7 +741,7 @@ On the seventh the lines call the work kept and the person called it not kept.
 The judge, reading the person's words after 14 results, found that one and made none of the person's kept results not kept.
 
 The third sample showed three ways the lines were misread: lines a git command brought in from commits were taken for the work's own, a test tool named only in the text a command wrote to a file was taken for a test, and an agent's notes in its own folder were taken for work.
-By AtKit's rules, which handle all three, the lines alone agree with the person on 14 of 18 results of this sample, 78\% (56 to 94), but this sample shaped them.
+By AtKit's rules, which handle all three, the lines alone agree with the person on 15 of 19 results of this sample, 79\% (58 to 95), but this sample shaped them.
 Rework shows only in the lines, and these 90 were labelled from the words alone, which is why the person sees the lines and the commit as well.
 
 On the fourth sample, the lines and the person decide 2 results differently, and both are one misreading.
@@ -749,7 +750,7 @@ While this agent's tests, lint or type check ran, another agent at work in the s
 It found the other agent's commit for them, and read the lines that commit lacks as rework.
 By AtKit's rules a test, a lint or a type check writes none of the work unless an option tells it to.
 With that, one of the 30 is no result, because its turn only ran the checks again.
-Of the other 29, the lines agree with the person on all 28 that both decide, but this sample shaped that rule.
+Of the other 29, the lines decide all 29 and agree with the person on each, but this sample shaped those rules.
 
 The judge read the person's words after 19 results of the fourth sample and made 3 of the person's kept results not kept.
 In each, the person's next words asked for a further change to the same work and their message after that asked for a commit; the judge read the change as a redo (2) or a bug fix (1).
@@ -805,7 +806,7 @@ Table~\ref{tab:first-run} gives each finding's count.
     \# & Count & Outcome \\
     \midrule
     1 & No result here was decided, so no label could be compared. On a developer's own sessions, a sample drawn after the rules were shaped agrees with the person on 93\% by the lines alone, from 83 to 100\% (Section~\ref{sec:first-check}) & Supported in Section~\ref{sec:first-check}, not run here \\
-    2 & 61 ready results, all implied: 0 kept, 0 not kept, 61 not clear. On a developer's own sessions, 1.8\% of 2,253 were not kept, from 1.0 to 2.8\%, and 81\% not clear (Section~\ref{sec:own-ready}) & Cannot be told here; not supported in Section~\ref{sec:own-ready} \\
+    2 & 61 ready results, all implied: 0 kept, 0 not kept, 61 not clear. On a developer's own sessions, 1.8\% of 2,256 were not kept, from 1.0 to 2.8\%, and 69\% not clear (Section~\ref{sec:own-ready}) & Cannot be told here; not supported in Section~\ref{sec:own-ready} \\
     3, 4 & AtKit builds no leads yet & Not run \\
     5 & An install from PyPI in 2 seconds, and a first report on two days of a developer's own logs in 166 seconds: 403 results, no file written, no model called & Supported \\
     6 & The application does not host AtKit, so nothing reached past the four surfaces or needed to & Not run as written \\
@@ -824,36 +825,40 @@ Seven results are too few for finding 2 in any case.
 \subsection{Ready on a Developer's Own Sessions}
 \label{sec:own-ready}
 
-The test of finding 2 also ran on the developer's own sessions of Section~\ref{sec:first-check}: every ready result in four and a half months of Claude Code's and Codex's own logs, by the lines alone, 2,253 results from 786 tasks.
+The test of finding 2 also ran on the developer's own sessions of Section~\ref{sec:first-check}: every ready result in four and a half months of Claude Code's and Codex's own logs, by the lines alone, 2,256 results from 787 tasks.
 AtKit called no model, and the run took 18 minutes.
 Table~\ref{tab:own-ready} gives the counts.
 
 \begin{table}[t]
-  \caption{Every ready result of a developer's own sessions, by the lines alone. Each share is of all 2,253, with its 95\% range drawn by task.}
+  \caption{Every ready result of a developer's own sessions, by the lines alone. Each share is of all 2,256, with its 95\% range drawn by task.}
   \label{tab:own-ready}
   \small
   \begin{tabular}{@{}lrr@{}}
     \toprule
     Label & Results & Share, by task \\
     \midrule
-    Kept & 378 & 17\% (14 to 20) \\
+    Kept & 668 & 30\% (26 to 33) \\
     Not kept & 41 & 1.8\% (1.0 to 2.8) \\
-    Not clear & 1,834 & 81\% (78 to 84) \\
+    Not clear & 1,547 & 69\% (66 to 72) \\
     \bottomrule
   \end{tabular}
 \end{table}
 
 The bar is one ready result in ten not kept.
-Of all the ready results, 1.8\% were not kept and the whole range lies under the bar, so this count does not support finding 2.
-Of the 419 results AtKit decided, 41 were not kept, 9.8\% (5.4 to 15), a range on both sides of the bar.
+Of all the ready results, 1.8\% were not kept, and of the 709 AtKit decided, 41 were, 5.8\% (3.2 to 9.1).
+Both ranges lie under the bar, so this count does not support finding 2.
 
-Nor does it show that ready is enough, because 81\% of the results could not be told.
-Kept needs a build or a test that passed after the last write: for 857 results none ran, and for 866 the log cannot say whether one passed after the last write.
+Nor does it show that ready is enough, because 69\% of the results could not be told.
+Kept needs a build or a test that passed after the last write: for 830 results none ran, and for 583 the log cannot say whether one passed after the last write.
 So 1.8\% is the least share that was not kept, not the share itself.
 
+One rule of Section~\ref{sec:measure} was shaped on these sessions: a commit whose every line the log shows written keeps the check after those lines.
+It decides 290 results that would not be clear without it, all as kept.
+The person labelled 7 of them, and called 6 kept and 1 not clear.
+
 The person's labels of Section~\ref{sec:first-check} hint at what the results that could not be told hold.
-28 of them are among the 120 the person labelled, and the person called 25 kept and none not kept.
-Those 28 are no fair draw: the samples were drawn from results AtKit decided, under rules other than these.
+21 of them are among the 120 the person labelled, and the person called 19 kept and none not kept.
+Those 21 are no fair draw: the samples were drawn from results AtKit decided, under rules other than these.
 Of the 41 not kept, the person labelled 21, decided 16, and agreed with AtKit on 12.
 
 % ---------------------------------------------------------------------------

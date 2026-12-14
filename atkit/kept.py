@@ -168,7 +168,7 @@ def clock(moment):
     return f"{moment.astimezone():%H:%M}"
 
 
-def check(events, result, counts=None, told=None):
+def check(events, result, counts=None, told=None, since=None):
     """Checked at the end: did a build or a test pass after the last call that could write? Where a call that may have
     written comes after the last check, nobody knows whether the check saw the work as it was left. A check that failed
     counts against the work only where the same command passed before the work was last written, so that the work broke
@@ -176,7 +176,8 @@ def check(events, result, counts=None, told=None):
     wrong folder does, and says nothing of the work: the checks before it decide, and with none, nobody knows.
     `events` are those of the result's task. `counts` says of a file whether it is part of the work: a call that names
     its files and wrote none of the work, only a note beside it, is not the last write. `told`, a dict, is given what
-    the answer rests on, under "check"."""
+    the answer rests on, under "check". `since`, where given, is when the work its commit holds was last written, as
+    `traced` tells it: that is the last write, and a call after the check that may have written did not write that work."""
     def said(value, text):
         if told is not None:
             told["check"] = text
@@ -187,12 +188,12 @@ def check(events, result, counts=None, told=None):
     calls = [(start, ends[start["id"]]) for start in earlier if start["kind"] == "call_start" and start["id"] in ends]
     # A test run writes caches of its own, so only the other calls say when the work was last written.
     work = [(start, end) for start, end in calls if not is_check(start)]
-    if work and all(end.get("wrote") is None for _, end in work):
+    if since is None and work and all(end.get("wrote") is None for _, end in work):
         return said("not known", "No call says whether it wrote a file, so the last write cannot be placed.")
-    writes = [end["at"] for _, end in work if end.get("wrote") and (counts is None or not end.get("files") or any(map(counts, end["files"])))]
+    writes = [since] if since else [end["at"] for _, end in work if end.get("wrote") and (counts is None or not end.get("files") or any(map(counts, end["files"])))]
     last = f" after the last write at {clock(max(writes))}" if writes else ""
     # Where nothing says whether a call wrote, a command or a subagent may have. A tool did not: the ones that write say so.
-    unsure = [end["at"] for start, end in work if end.get("wrote") is None and start.get("type") != "tool"]
+    unsure = [] if since else [end["at"] for start, end in work if end.get("wrote") is None and start.get("type") != "tool"]
     checks = [(start, end) for start, end in calls if is_check(start) and (not writes or start["at"] >= max(writes))]
     if not checks:
         return said("none ran", f"No build or test ran{last}.")
@@ -351,6 +352,31 @@ def by_path(changes, sign):
         if mark == sign and fingerprint(text):
             lines[path].add(fingerprint(text))
     return dict(lines)
+
+
+def traced(events, repo, commit, until):
+    """When the task's calls last wrote a line that a commit adds or takes out, up to `until`. None where the commit
+    changes a line that no call of the task wrote by then: something the log does not show wrote it, a command or a
+    person. Then nobody knows that a check saw the work the commit holds.
+    ponytail: lines too short to follow and files git shows no lines of, as images, are not looked at."""
+    done = {"+": defaultdict(dict), "-": defaultdict(dict)}  # {sign: {name in the repository: {fingerprint: when}}}
+    for event in events:
+        if event["kind"] == "call_end" and event["at"] <= until:
+            for sign, key in (("+", "added"), ("-", "removed")):
+                for path, marks in (event.get(key) or {}).items():
+                    name = inside(repo, path)
+                    for mark in marks if name is not None else ():
+                        done[sign][name][mark] = event["at"]
+    last = None
+    for path, sign, text in changed(repo, commit):
+        mark = fingerprint(text)
+        if mark is None:
+            continue
+        when = done[sign][path].get(mark)
+        if when is None:
+            return None
+        last = max(last, when) if last else when
+    return last
 
 
 def tests(repo, commit, told=None):
@@ -728,7 +754,14 @@ def results(events, repo=None, main=None):
             else:
                 again = "not known"
                 told["again"] = "No call names the lines or the files it wrote."
-            signals = {"check": check(own, result, counts, told), "tests": tests(where, commit, told) if readable else "not known", "again": again,
+            checked = check(own, result, counts, told)
+            if checked in ("none ran", "not known") and readable:
+                # The commit is the work that was kept. Where the calls the log shows wrote every line it holds, a check
+                # after the last of them saw that work, whatever ran after the check and whatever was left out of it.
+                vouched, since = {}, traced(own, where, commit, max(result["at"], until) if until else result["at"])
+                if since and check(own, result, counts, vouched, since) == "passed":
+                    checked, told["check"] = "passed", f"{vouched['check']} Every line {commit[:10]} changes was written by then, by calls the log shows."
+            signals = {"check": checked, "tests": tests(where, commit, told) if readable else "not known", "again": again,
                        "merged": merged(where, commit, main, lines, bool(found), sketches, told) if readable else "not known", "follow_up": follow_up(own, result)}
             if not readable:
                 told["tests"] = told["merged"] = "With no commit there is nothing to read."
