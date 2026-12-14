@@ -43,7 +43,7 @@ We set out the design and the findings we expect, each with the test that decide
 
 \maketitle
 
-\noindent\emph{This is a draft. It sets out the whole design. Most of its findings are expected and not tested yet; Sections~\ref{sec:first-check} to~\ref{sec:first-run} report the first checks. What is built is listed at \url{https://github.com/shifting-labs/atkit\#what-works-today}.}
+\noindent\emph{This is a draft. It sets out the whole design. Most of its findings are expected and not tested yet; Sections~\ref{sec:first-check} to~\ref{sec:own-ready} report the first checks. What is built is listed at \url{https://github.com/shifting-labs/atkit\#what-works-today}.}
 
 % ---------------------------------------------------------------------------
 \section{The Problem}
@@ -690,7 +690,7 @@ Four rules govern the test:
 
 The full results of such a test are the data of the team that ran it, and they stay with that team.
 This paper sets out the method, so that any team can run the same test on its own work.
-Section~\ref{sec:first-check} reports, as counts alone, a first check of finding 1, Section~\ref{sec:first-experiment} a first experiment of Section~\ref{sec:improve} on public code, and Section~\ref{sec:first-run} a first run of the whole test on a host application's history.
+Section~\ref{sec:first-check} reports, as counts alone, a first check of finding 1, Section~\ref{sec:first-experiment} a first experiment of Section~\ref{sec:improve} on public code, Section~\ref{sec:first-run} a first run of the whole test on a host application's history, and Section~\ref{sec:own-ready} a count of finding 2 on a developer's own sessions.
 
 \subsection{A First Check}
 \label{sec:first-check}
@@ -805,7 +805,7 @@ Table~\ref{tab:first-run} gives each finding's count.
     \# & Count & Outcome \\
     \midrule
     1 & No result here was decided, so no label could be compared. On a developer's own sessions, a sample drawn after the rules were shaped agrees with the person on 93\% by the lines alone, from 83 to 100\% (Section~\ref{sec:first-check}) & Supported in Section~\ref{sec:first-check}, not run here \\
-    2 & 61 ready results, all implied: 0 kept, 0 not kept, 61 not clear & Cannot be told \\
+    2 & 61 ready results, all implied: 0 kept, 0 not kept, 61 not clear. On a developer's own sessions, 1.8\% of 2,253 were not kept, from 1.0 to 2.8\%, and 81\% not clear (Section~\ref{sec:own-ready}) & Cannot be told here; not supported in Section~\ref{sec:own-ready} \\
     3, 4 & AtKit builds no leads yet & Not run \\
     5 & An install from PyPI in 2 seconds, and a first report on two days of a developer's own logs in 166 seconds: 403 results, no file written, no model called & Supported \\
     6 & The application does not host AtKit, so nothing reached past the four surfaces or needed to & Not run as written \\
@@ -820,6 +820,41 @@ For the development work, AtKit found a commit for 7 results, and its merged sig
 Kept also needs a build or a test that passed after the last write.
 In 3 of the 7 none ran, in 3 a write after the last check leaves it not known, and the one that passed is not merged yet.
 Seven results are too few for finding 2 in any case.
+
+\subsection{Ready on a Developer's Own Sessions}
+\label{sec:own-ready}
+
+The test of finding 2 also ran on the developer's own sessions of Section~\ref{sec:first-check}: every ready result in four and a half months of Claude Code's and Codex's own logs, by the lines alone, 2,253 results from 786 tasks.
+AtKit called no model, and the run took 18 minutes.
+Table~\ref{tab:own-ready} gives the counts.
+
+\begin{table}[t]
+  \caption{Every ready result of a developer's own sessions, by the lines alone. Each share is of all 2,253, with its 95\% range drawn by task.}
+  \label{tab:own-ready}
+  \small
+  \begin{tabular}{@{}lrr@{}}
+    \toprule
+    Label & Results & Share, by task \\
+    \midrule
+    Kept & 378 & 17\% (14 to 20) \\
+    Not kept & 41 & 1.8\% (1.0 to 2.8) \\
+    Not clear & 1,834 & 81\% (78 to 84) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The bar is one ready result in ten not kept.
+Of all the ready results, 1.8\% were not kept and the whole range lies under the bar, so this count does not support finding 2.
+Of the 419 results AtKit decided, 41 were not kept, 9.8\% (5.4 to 15), a range on both sides of the bar.
+
+Nor does it show that ready is enough, because 81\% of the results could not be told.
+Kept needs a build or a test that passed after the last write: for 857 results none ran, and for 866 the log cannot say whether one passed after the last write.
+So 1.8\% is the least share that was not kept, not the share itself.
+
+The person's labels of Section~\ref{sec:first-check} hint at what the results that could not be told hold.
+28 of them are among the 120 the person labelled, and the person called 25 kept and none not kept.
+Those 28 are no fair draw: the samples were drawn from results AtKit decided, under rules other than these.
+Of the 41 not kept, the person labelled 21, decided 16, and agreed with AtKit on 12.
 
 % ---------------------------------------------------------------------------
 \section{Limitations}

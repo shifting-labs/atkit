@@ -1,6 +1,6 @@
 # AtKit: testing coding agents on the work they really did
 
-*This is a draft. It sets out the whole design. Most of its findings are expected and not tested yet; Sections 4.1 to 4.3 report the first checks. [What works today](../README.md#what-works-today) says what is built.*
+*This is a draft. It sets out the whole design. Most of its findings are expected and not tested yet; Sections 4.1 to 4.4 report the first checks. [What works today](../README.md#what-works-today) says what is built.*
 
 ## Abstract
 
@@ -359,7 +359,7 @@ Four rules govern the test:
 - **Small samples said plainly.** With 30 labels, an agreement of 80% could lie anywhere from about 63% to 90%. Finding 1 gives a first number, not a final one.
 - **Tuned here, checked elsewhere.** AtKit's rules were shaped on the first application's data. Findings 1 to 4 therefore show that it works where it was tuned. Findings 5 and 7 use a second source that it was not built on.
 
-The full results of such a test are the data of the team that ran it, and they stay with that team. This paper sets out the method, so that any team can run the same test on its own work. Section 4.1 reports, as counts alone, a first check of finding 1, Section 4.2 a first experiment of Section 3.3 on public code, and Section 4.3 a first run of the whole test on a host application's history.
+The full results of such a test are the data of the team that ran it, and they stay with that team. This paper sets out the method, so that any team can run the same test on its own work. Section 4.1 reports, as counts alone, a first check of finding 1, Section 4.2 a first experiment of Section 3.3 on public code, Section 4.3 a first run of the whole test on a host application's history, and Section 4.4 a count of finding 2 on a developer's own sessions.
 
 ### 4.1 A first check
 
@@ -407,13 +407,29 @@ The test ran on the history of a desktop application that runs Claude Code and C
 | # | Count | Outcome |
 | --- | --- | --- |
 | 1 | No result here was decided, so no label could be compared. On a developer's own sessions, a sample drawn after the rules were shaped agrees with the person on 93% by the lines alone, from 83 to 100% (Section 4.1) | Supported in Section 4.1, not run here |
-| 2 | 61 ready results, all implied: 0 kept, 0 not kept, 61 not clear | Cannot be told |
+| 2 | 61 ready results, all implied: 0 kept, 0 not kept, 61 not clear. On a developer's own sessions, 1.8% of 2,253 were not kept, from 1.0 to 2.8%, and 81% not clear (Section 4.4) | Cannot be told here; not supported in Section 4.4 |
 | 3, 4 | AtKit builds no leads yet | Not run |
 | 5 | An install from PyPI in 2 seconds, and a first report on two days of a developer's own logs in 166 seconds: 403 results, no file written, no model called | Supported |
 | 6 | The application does not host AtKit, so nothing reached past the four surfaces or needed to | Not run as written |
 | 7 | Measure ran on both agents' logs with no change to the format: 58 results and 101 programs and tools from Claude Code, 3 results and 19 from Codex. The application writes no events of its own | Runs on two harnesses' logs |
 
 Two things left every result not clear. Most were code reviews, whose agents try things out in files that are not meant to be kept. For the development work, AtKit found a commit for 7 results, and its merged signal agreed with the code host on all 7: 3 merged as they were, and 4 not merged yet. Kept also needs a build or a test that passed after the last write. In 3 of the 7 none ran, in 3 a write after the last check leaves it not known, and the one that passed is not merged yet. Seven results are too few for finding 2 in any case.
+
+### 4.4 Ready on a developer's own sessions
+
+The test of finding 2 also ran on the developer's own sessions of Section 4.1: every ready result in four and a half months of Claude Code's and Codex's own logs, by the lines alone, 2,253 results from 786 tasks. AtKit called no model, and the run took 18 minutes.
+
+| Label | Results | Share, by task |
+| --- | --- | --- |
+| Kept | 378 | 17% (14 to 20) |
+| Not kept | 41 | 1.8% (1.0 to 2.8) |
+| Not clear | 1,834 | 81% (78 to 84) |
+
+The bar is one ready result in ten not kept. Of all the ready results, 1.8% were not kept and the whole range lies under the bar, so this count does not support finding 2. Of the 419 results AtKit decided, 41 were not kept, 9.8% (5.4 to 15), a range on both sides of the bar.
+
+Nor does it show that ready is enough, because 81% of the results could not be told. Kept needs a build or a test that passed after the last write: for 857 results none ran, and for 866 the log cannot say whether one passed after the last write. So 1.8% is the least share that was not kept, not the share itself.
+
+The person's labels of Section 4.1 hint at what the results that could not be told hold. 28 of them are among the 120 the person labelled, and the person called 25 kept and none not kept. Those 28 are no fair draw: the samples were drawn from results AtKit decided, under rules other than these. Of the 41 not kept, the person labelled 21, decided 16, and agreed with AtKit on 12.
 
 ## 5 Limitations
 
