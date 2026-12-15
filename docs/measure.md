@@ -26,10 +26,13 @@ nothing says whether a call wrote, a command or a subagent may have, and a tool 
 When a command or a subagent that may have written comes after the last test, whether that test passed or failed, the
 first signal is not known. Where every line the work's commit adds or takes out was written by a call the log shows,
 the last of those calls is the last write instead: a test after it saw the work the commit holds, whatever ran after
-the test and whatever was written that the commit leaves out. A test that failed counts against the work only where
-the same command line passed before the work was last written, so that the work broke it. One that never passed may
-have failed before the work began, as a test broken elsewhere or a command run in the wrong folder does: the tests
-before it decide, and with none the signal is not known.
+the test and whatever was written that the commit leaves out. A test in a later turn counts too, up to the commit. A
+text document, such as a Markdown or a plain text file, is read by no build or test, so writing one is no write a test
+must follow, and a commit that changes text documents alone, all written by calls the log shows, needs no test: the
+signal is not needed. A test that failed counts against the work only where the same command line passed before the
+work was last written, so that the work broke it. One that never passed may have failed before the work began, as a
+test broken elsewhere or a command run in the wrong folder does: the tests before it decide, and with none the signal
+is not known.
 
 A result is not kept when its commit was reverted, when it was reworked or rewritten, or when the last check that
 counts failed. It is reworked when more than half of the lines it wrote, in the files its commit holds, are gone from

@@ -432,6 +432,22 @@ class TestRepository(unittest.TestCase):
         self.assertEqual(next(atkit.results([*events, *unsure, result(commit=third)], repo=self.repo)).signals["check"], "not known")
         self.assertIsNone(kept.traced(events, self.repo, third, at(100)))
 
+    def test_a_check_in_a_later_turn_counts_and_a_commit_of_text_alone_needs_none(self):
+        code, readme = str(self.repo / "app.py"), str(self.repo / "README.md")
+        name = self.commit("work", {"app.py": "def add(a, b):\n    return a + b\n" + "\n".join(LINES[:2]) + "\n"})
+        events = [message(0), *wrote(10, code, LINES[:2]), result(commit=name)]
+        self.assertEqual(next(atkit.results(events, repo=self.repo)).signals["check"], "none ran")
+        # The tests ran in a later turn, before the commit, and the calls had written all it holds by then.
+        (one,) = atkit.results([*events, message(120), *call("pytest", 150, 160, failed=False)], repo=self.repo)
+        self.assertEqual(one.signals["check"], "passed")
+        # A commit that changes text documents alone, all written by the calls, needs no check to be kept.
+        docs = self.commit("docs", {"README.md": "\n".join(LINES[2:]) + "\n"})
+        (text,) = atkit.results([message(300), *wrote(310, readme, LINES[2:]), result(400, commit=docs)], repo=self.repo)
+        self.assertEqual((text.signals["check"], text.label), ("not needed", "kept"))
+        self.assertTrue(text.why["rule"].startswith("Kept, because its commit changes only text documents"))
+        # One with a line no call wrote is not known to be that alone.
+        self.assertEqual(next(atkit.results([message(300), *wrote(310, readme, LINES[2:3]), result(400, commit=docs)], repo=self.repo)).signals["check"], "none ran")
+
     def named(self, *lines):
         """The task of `uncommitted`, with its edit of app.py naming these lines as the ones it added."""
         events = self.uncommitted("app.py")
@@ -736,11 +752,14 @@ class TestRepository(unittest.TestCase):
             self.assertEqual(next(atkit.results([*events[:4], *last, result()], repo=self.repo)).signals["check"], "none ran")
         # The files tell the repository by themselves, with none named.
         self.assertEqual(next(atkit.results(events)).signals["check"], "passed")
-        # Where no file lies in a repository there is no telling a note from the work, so every write counts.
+        # Where no file lies in a repository there is no telling a scratch file from the work, so every write counts.
         plain = self.beside()
-        nowhere = [*wrote(10, str(plain / "app.py"), LINES[:3]), *call("pytest", 20, 30, failed=False), *wrote(40, str(plain / "notes.md"), ["a note about the work"]), result(implied=True)]
+        nowhere = [*wrote(10, str(plain / "app.py"), LINES[:3]), *call("pytest", 20, 30, failed=False), *wrote(40, str(plain / "scratch.py"), ["a note about the work"]), result(implied=True)]
         (unknown,) = atkit.results(nowhere)
         self.assertEqual((unknown.signals["check"], unknown.repo, len(unknown.files)), ("none ran", None, 2))
+        # A text document is read by no test, so writing one after the test leaves the test standing.
+        nowhere[4:6] = wrote(40, str(plain / "notes.md"), ["a note about the work"])
+        self.assertEqual(next(atkit.results(nowhere)).signals["check"], "passed")
 
     def test_a_file_in_another_repository_is_work_and_a_result_of_notes_alone_names_no_file(self):
         other = self.beside()

@@ -20,7 +20,8 @@ TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|(_test|\
 ASSERTS = re.compile(r"\bassert|\bexpect\(|\bshould\b")
 SKIPS = re.compile(r"@(pytest\.mark\.)?(skip|xfail)|@Disabled|@Ignore|\.skip\(|\bxit\(|\bt\.Skip\(")
 DRAWS, SEED = 2000, 1  # a fixed seed, so the same results always give the same range
-GOOD = {"check": "passed", "tests": "not weakened", "merged": "merged as it was"}  # with its lines left alone, these make a result kept
+GOOD = {"check": ("passed", "not needed"), "tests": ("not weakened",), "merged": ("merged as it was",)}  # with its lines left alone, these make a result kept
+DOCUMENTS = frozenset({".md", ".txt", ".rst", ".adoc"})  # text that a build or a test does not read
 WINDOW = timedelta(days=7)  # how long after a result a commit of its files still counts as its commit
 # A result is reworked or rewritten when more than this share of its lines is gone: mostly redone, and not fixed here
 # and there. A commit holds a piece of work when it holds at least HOLDS of its lines. Fractions and not floats, so
@@ -76,7 +77,7 @@ def label(signals):
     # Was the result's work left alone? Where no call names its lines or files, the only sign is whether the person
     # wrote again.
     untouched = signals["again"] == "left alone" or (signals["again"] == "not known" and signals["follow_up"] == "none")
-    if untouched and all(signals[name] == good for name, good in GOOD.items()):
+    if untouched and all(signals[name] in good for name, good in GOOD.items()):
         return "kept"
     return "not clear"
 
@@ -90,8 +91,9 @@ def because(signals):
     if bad:
         return f"Not kept, because {' and '.join(bad)}."
     if label(signals) == "kept":
-        return "Kept, because a test passed after the last write, no test was weakened, its lines were left alone and its commit was merged as it was."
-    short = [f"{name} {signals[name]}" for name, good in GOOD.items() if signals[name] != good]
+        checked = "a test passed after the last write" if signals["check"] == "passed" else "its commit changes only text documents, which no test reads"
+        return f"Kept, because {checked}, no test was weakened, its lines were left alone and its commit was merged as it was."
+    short = [f"{name} {signals[name]}" for name, good in GOOD.items() if signals[name] not in good]
     if signals["again"] != "left alone":
         short.append(signals["again"] if signals["again"] != "not known" else "nothing names what it wrote, and you " +
                      {"came": "wrote again", "none": "did not write again"}.get(signals["follow_up"], "may have written again"))
@@ -168,7 +170,7 @@ def clock(moment):
     return f"{moment.astimezone():%H:%M}"
 
 
-def check(events, result, counts=None, told=None, since=None):
+def check(events, result, counts=None, told=None, since=None, upto=None):
     """Checked at the end: did a build or a test pass after the last call that could write? Where a call that may have
     written comes after the last check, nobody knows whether the check saw the work as it was left. A check that failed
     counts against the work only where the same command passed before the work was last written, so that the work broke
@@ -177,20 +179,23 @@ def check(events, result, counts=None, told=None, since=None):
     `events` are those of the result's task. `counts` says of a file whether it is part of the work: a call that names
     its files and wrote none of the work, only a note beside it, is not the last write. `told`, a dict, is given what
     the answer rests on, under "check". `since`, where given, is when the work its commit holds was last written, as
-    `traced` tells it: that is the last write, and a call after the check that may have written did not write that work."""
+    `traced` tells it: that is the last write, and a call after the check that may have written did not write that work.
+    `upto` is when the calls stop counting, the result's own time by default. A text document is read by no build or
+    test, so writing one is not a write that a check must follow."""
     def said(value, text):
         if told is not None:
             told["check"] = text
         return value
 
-    earlier = [event for event in events if event["at"] <= result["at"]]
+    earlier = [event for event in events if event["at"] <= (upto or result["at"])]
     ends = {event["id"]: event for event in earlier if event["kind"] == "call_end"}
     calls = [(start, ends[start["id"]]) for start in earlier if start["kind"] == "call_start" and start["id"] in ends]
     # A test run writes caches of its own, so only the other calls say when the work was last written.
     work = [(start, end) for start, end in calls if not is_check(start)]
     if since is None and work and all(end.get("wrote") is None for _, end in work):
         return said("not known", "No call says whether it wrote a file, so the last write cannot be placed.")
-    writes = [since] if since else [end["at"] for _, end in work if end.get("wrote") and (counts is None or not end.get("files") or any(map(counts, end["files"])))]
+    read = lambda path: (counts is None or counts(path)) and Path(path).suffix.lower() not in DOCUMENTS
+    writes = [since] if since else [end["at"] for _, end in work if end.get("wrote") and (not end.get("files") or any(map(read, end["files"])))]
     last = f" after the last write at {clock(max(writes))}" if writes else ""
     # Where nothing says whether a call wrote, a command or a subagent may have. A tool did not: the ones that write say so.
     unsure = [] if since else [end["at"] for start, end in work if end.get("wrote") is None and start.get("type") != "tool"]
@@ -352,6 +357,13 @@ def by_path(changes, sign):
         if mark == sign and fingerprint(text):
             lines[path].add(fingerprint(text))
     return dict(lines)
+
+
+def documents(repo, commit):
+    """Whether a commit changes text documents alone."""
+    failed, names = git(repo, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", commit)
+    names = [name for name in names.split("\0") if name]
+    return not failed and bool(names) and all(Path(name).suffix.lower() in DOCUMENTS for name in names)
 
 
 def traced(events, repo, commit, until):
@@ -757,9 +769,13 @@ def results(events, repo=None, main=None):
             checked = check(own, result, counts, told)
             if checked in ("none ran", "not known") and readable:
                 # The commit is the work that was kept. Where the calls the log shows wrote every line it holds, a check
-                # after the last of them saw that work, whatever ran after the check and whatever was left out of it.
-                vouched, since = {}, traced(own, where, commit, max(result["at"], until) if until else result["at"])
-                if since and check(own, result, counts, vouched, since) == "passed":
+                # after the last of them saw that work, whatever ran after the check and whatever was left out of it, and
+                # one in a later turn did too, up to the commit. A commit of text documents alone needs no check.
+                reach = max(result["at"], until) if until else result["at"]
+                vouched, since = {}, traced(own, where, commit, reach)
+                if since and documents(where, commit):
+                    checked, told["check"] = "not needed", f"{commit[:10]} changes only text documents, which no build or test reads, and calls the log shows wrote all of it."
+                elif since and check(own, result, counts, vouched, since, reach) == "passed":
                     checked, told["check"] = "passed", f"{vouched['check']} Every line {commit[:10]} changes was written by then, by calls the log shows."
             signals = {"check": checked, "tests": tests(where, commit, told) if readable else "not known", "again": again,
                        "merged": merged(where, commit, main, lines, bool(found), sketches, told) if readable else "not known", "follow_up": follow_up(own, result)}

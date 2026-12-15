@@ -246,7 +246,7 @@ Kept means the work stayed as the agent left it, and not kept means it had to be
     \toprule
     Signal & Asks & Reads & Values \\
     \midrule
-    Checked at the end & Did a build or a test pass after the last call that could write? & Events & passed, failed, none ran, not known \\
+    Checked at the end & Did a build or a test pass after the last call that could write? & Events & passed, not needed, failed, none ran, not known \\
     Tests not weakened & Did the change remove or skip a test, or remove more assertions than it added in a test file it touched? & The diff of \code{commit} & not weakened, weakened, not known \\
     Left alone & Were the lines the result wrote left alone for the rest of the task? Where calls name only their files: did a later call write one of them? Where they name neither: did the person send another message? & Events & left alone, rewritten, changed again, not known \\
     Merged as it was & Did the commit reach the main branch as it was? & Git history & merged as it was, reworked, reverted, replaced, not merged yet \\
@@ -257,6 +257,8 @@ Kept means the work stayed as the agent left it, and not kept means it had to be
 
 When a command or a subagent that may have written comes after the last check, nobody knows whether that check saw the work as it was left, and the first signal is not known.
 Where every line the work's commit adds or takes out was written by a call the log shows, the last of those calls is the last write instead: a check after it saw the work the commit holds, whatever ran after the check and whatever was written that the commit leaves out.
+A check in a later turn counts too, up to the commit.
+A text document, such as a Markdown or a plain text file, is read by no build or test, so writing one is no write a check must follow, and a commit that changes text documents alone, all written by calls the log shows, needs no check: the signal is not needed.
 A check that failed counts against the work only where the same command passed before the work was last written, so that the work broke it: one that never passed may have failed before the work began, and the checks before it decide.
 A report that the work is not ready ends no result: what was done before it is a part of the next ready one.
 A result is reworked when more than half of the lines it wrote, in the files its commit holds, are gone from its commit, or from the main branch after a merge that changed it.
@@ -292,7 +294,7 @@ A later message from the person is used only where calls name neither lines nor 
 The label follows one rule, applied in this order:
 \begin{enumerate}
   \item \textbf{Not kept}: the commit was reverted, the result was reworked or rewritten, a check the work broke failed, or, with the judge switched on, the person's words name a bug fix, a redo or a revert.
-  \item \textbf{Kept}: the commit was merged as it was, the check at the end passed, the tests were not weakened, and its files were left alone.
+  \item \textbf{Kept}: the commit was merged as it was, the check at the end passed or was not needed, the tests were not weakened, and its files were left alone.
   \item \textbf{Not clear}: every other result.
 \end{enumerate}
 
@@ -308,7 +310,7 @@ The rule is short enough to state as code:
 def label(r):
     if r.reverted or r.reworked or r.rewritten or r.check == "failed" or r.said in ("bug fix", "redo", "revert"):
         return "not kept"
-    if r.merged_as_is and r.check == "passed" and r.tests_not_weakened and r.left_alone:
+    if r.merged_as_is and r.check in ("passed", "not needed") and r.tests_not_weakened and r.left_alone:
         return "kept"
     return "not clear"
 \end{lstlisting}
@@ -806,7 +808,7 @@ Table~\ref{tab:first-run} gives each finding's count.
     \# & Count & Outcome \\
     \midrule
     1 & No result here was decided, so no label could be compared. On a developer's own sessions, a sample drawn after the rules were shaped agrees with the person on 93\% by the lines alone, from 83 to 100\% (Section~\ref{sec:first-check}) & Supported in Section~\ref{sec:first-check}, not run here \\
-    2 & 61 ready results, all implied: 0 kept, 0 not kept, 61 not clear. On a developer's own sessions, 1.8\% of 2,256 were not kept, from 1.0 to 2.8\%, and 69\% not clear (Section~\ref{sec:own-ready}) & Cannot be told here; not supported in Section~\ref{sec:own-ready} \\
+    2 & 61 ready results, all implied: 0 kept, 0 not kept, 61 not clear. On a developer's own sessions, 1.8\% of 2,257 were not kept, from 1.0 to 2.8\%, and 63\% not clear (Section~\ref{sec:own-ready}) & Cannot be told here; not supported in Section~\ref{sec:own-ready} \\
     3, 4 & AtKit builds no leads yet & Not run \\
     5 & An install from PyPI in 2 seconds, and a first report on two days of a developer's own logs in 166 seconds: 403 results, no file written, no model called & Supported \\
     6 & The application does not host AtKit, so nothing reached past the four surfaces or needed to & Not run as written \\
@@ -825,40 +827,40 @@ Seven results are too few for finding 2 in any case.
 \subsection{Ready on a Developer's Own Sessions}
 \label{sec:own-ready}
 
-The test of finding 2 also ran on the developer's own sessions of Section~\ref{sec:first-check}: every ready result in four and a half months of Claude Code's and Codex's own logs, by the lines alone, 2,256 results from 787 tasks.
-AtKit called no model, and the run took 18 minutes.
+The test of finding 2 also ran on the developer's own sessions of Section~\ref{sec:first-check}: every ready result in four and a half months of Claude Code's and Codex's own logs, by the lines alone, 2,257 results from 787 tasks.
+AtKit called no model, and the run took 19 minutes.
 Table~\ref{tab:own-ready} gives the counts.
 
 \begin{table}[t]
-  \caption{Every ready result of a developer's own sessions, by the lines alone. Each share is of all 2,256, with its 95\% range drawn by task.}
+  \caption{Every ready result of a developer's own sessions, by the lines alone. Each share is of all 2,257, with its 95\% range drawn by task.}
   \label{tab:own-ready}
   \small
   \begin{tabular}{@{}lrr@{}}
     \toprule
     Label & Results & Share, by task \\
     \midrule
-    Kept & 668 & 30\% (26 to 33) \\
+    Kept & 791 & 35\% (32 to 39) \\
     Not kept & 41 & 1.8\% (1.0 to 2.8) \\
-    Not clear & 1,547 & 69\% (66 to 72) \\
+    Not clear & 1,425 & 63\% (60 to 67) \\
     \bottomrule
   \end{tabular}
 \end{table}
 
 The bar is one ready result in ten not kept.
-Of all the ready results, 1.8\% were not kept, and of the 709 AtKit decided, 41 were, 5.8\% (3.2 to 9.1).
+Of all the ready results, 1.8\% were not kept, and of the 832 AtKit decided, 41 were, 4.9\% (2.7 to 7.8).
 Both ranges lie under the bar, so this count does not support finding 2.
 
-Nor does it show that ready is enough, because 69\% of the results could not be told.
-Kept needs a build or a test that passed after the last write: for 830 results none ran, and for 583 the log cannot say whether one passed after the last write.
+Nor does it show that ready is enough, because 63\% of the results could not be told.
+Kept needs a build or a test that passed after the last write: for 613 results none ran, and for 662 the log cannot say whether one passed after the last write.
 So 1.8\% is the least share that was not kept, not the share itself.
 
-One rule of Section~\ref{sec:measure} was shaped on these sessions: a commit whose every line the log shows written keeps the check after those lines.
-It decides 290 results that would not be clear without it, all as kept.
-The person labelled 7 of them, and called 6 kept and 1 not clear.
+Three rules of Section~\ref{sec:measure} were shaped on these sessions: a commit whose every line the log shows written keeps the check after those lines, a check in a later turn counts up to the commit, and a commit of text documents alone needs no check.
+They decide 413 results that would not be clear without them, all as kept.
+The person labelled 8 of them, and called 7 kept and 1 not clear.
 
 The person's labels of Section~\ref{sec:first-check} hint at what the results that could not be told hold.
-21 of them are among the 120 the person labelled, and the person called 19 kept and none not kept.
-Those 21 are no fair draw: the samples were drawn from results AtKit decided, under rules other than these.
+20 of them are among the 120 the person labelled, and the person called 18 kept and none not kept.
+Those 20 are no fair draw: the samples were drawn from results AtKit decided, under rules other than these.
 Of the 41 not kept, the person labelled 21, decided 16, and agreed with AtKit on 12.
 
 % ---------------------------------------------------------------------------

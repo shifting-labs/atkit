@@ -123,13 +123,13 @@ Measure answers two questions about every turn and one about every result.
 
 | Signal | Asks | Reads | Values |
 | --- | --- | --- | --- |
-| Checked at the end | Did a build or a test pass after the last call that could write? | Events | passed, failed, none ran, not known |
+| Checked at the end | Did a build or a test pass after the last call that could write? | Events | passed, not needed, failed, none ran, not known |
 | Tests not weakened | Did the change remove or skip a test, or remove more assertions than it added in a test file it touched? | The diff of `commit` | not weakened, weakened, not known |
 | Left alone | Were the lines the result wrote left alone for the rest of the task? Where calls name only their files: did a later call write one of them? Where they name neither: did the person send another message? | Events | left alone, rewritten, changed again, not known |
 | Merged as it was | Did the commit reach the main branch as it was? | Git history | merged as it was, reworked, reverted, replaced, not merged yet |
 | Said | What did the person's next words say of the work? Read only by the judge, when it is switched on | The person's words and later commit subjects | small fix, new wish, bug fix, redo, revert, not clear |
 
-When a command or a subagent that may have written comes after the last check, nobody knows whether that check saw the work as it was left, and the first signal is not known. Where every line the work's commit adds or takes out was written by a call the log shows, the last of those calls is the last write instead: a check after it saw the work the commit holds, whatever ran after the check and whatever was written that the commit leaves out. A check that failed counts against the work only where the same command passed before the work was last written, so that the work broke it: one that never passed may have failed before the work began, and the checks before it decide. A report that the work is not ready ends no result: what was done before it is a part of the next ready one. A result is reworked when more than half of the lines it wrote, in the files its commit holds, are gone from its commit, or from the main branch after a merge that changed it. A file the commit leaves out, a piece committed apart or a scratch file nobody commits, is not in it to be redone. It is rewritten when more than half of them are removed later in the same task, before the work is committed. Lines a git command brings in from commits, as a cherry-pick or a merge does, are not the work's own writing. Either way the work was mostly redone. A line edited a little, as by a small fix, is not gone. It is reverted when a later commit on the main branch reverts its commit: git's own revert names it, or, whatever its message says, a commit within a week takes out more than half of the lines it added and puts back more than half of those it took out, even with lines of its own besides. Lines it puts in again anywhere were moved, not taken out, and most of what it takes out must be the work's: a commit that clears away far more, such as a part of the product, is new work. Where the work only added lines, taking most of them out with little in their place reverts it, and with other lines in their place the signal is "replaced": a revert or new work, which lines alone cannot tell. A line is followed by its text without its indentation, and a line too short to tell apart, such as a lone brace, is not followed. Only what happened before the work was accepted counts against it. Work is accepted when it is committed, and then when it reaches the main branch. A change made after that is new work: the lines are followed up to the work's commit, and the main branch is read as it stood when the work arrived there, not as it stands now.
+When a command or a subagent that may have written comes after the last check, nobody knows whether that check saw the work as it was left, and the first signal is not known. Where every line the work's commit adds or takes out was written by a call the log shows, the last of those calls is the last write instead: a check after it saw the work the commit holds, whatever ran after the check and whatever was written that the commit leaves out. A check in a later turn counts too, up to the commit. A text document, such as a Markdown or a plain text file, is read by no build or test, so writing one is no write a check must follow, and a commit that changes text documents alone, all written by calls the log shows, needs no check: the signal is not needed. A check that failed counts against the work only where the same command passed before the work was last written, so that the work broke it: one that never passed may have failed before the work began, and the checks before it decide. A report that the work is not ready ends no result: what was done before it is a part of the next ready one. A result is reworked when more than half of the lines it wrote, in the files its commit holds, are gone from its commit, or from the main branch after a merge that changed it. A file the commit leaves out, a piece committed apart or a scratch file nobody commits, is not in it to be redone. It is rewritten when more than half of them are removed later in the same task, before the work is committed. Lines a git command brings in from commits, as a cherry-pick or a merge does, are not the work's own writing. Either way the work was mostly redone. A line edited a little, as by a small fix, is not gone. It is reverted when a later commit on the main branch reverts its commit: git's own revert names it, or, whatever its message says, a commit within a week takes out more than half of the lines it added and puts back more than half of those it took out, even with lines of its own besides. Lines it puts in again anywhere were moved, not taken out, and most of what it takes out must be the work's: a commit that clears away far more, such as a part of the product, is new work. Where the work only added lines, taking most of them out with little in their place reverts it, and with other lines in their place the signal is "replaced": a revert or new work, which lines alone cannot tell. A line is followed by its text without its indentation, and a line too short to tell apart, such as a lone brace, is not followed. Only what happened before the work was accepted counts against it. Work is accepted when it is committed, and then when it reaches the main branch. A change made after that is new work: the lines are followed up to the work's commit, and the main branch is read as it stood when the work arrived there, not as it stands now.
 
 **A result with no commit.** Many results are never committed by the agent: a person commits the work later. An agent that does commit may print no commit's name. Such a result is tied to the commit that holds the most of its lines among those that touch the files it wrote, made from the start of its work to seven days after it. Work is often committed in pieces, so the first such commit may hold only a part, and one that holds less than a third of its lines does not hold the work. Another commit can touch the same files without holding the work at all, and is passed over. Only lines the files did not hold as the work began count, since every later version of a file holds the lines the work moved or edited a little. The report counts these apart, because a found commit can hold more than the agent's work.
 
@@ -138,7 +138,7 @@ When a command or a subagent that may have written comes after the last check, n
 The label follows one rule, applied in this order:
 
 1. **Not kept**: the commit was reverted, the result was reworked or rewritten, a check the work broke failed, or, with the judge switched on, the person's words name a bug fix, a redo or a revert.
-2. **Kept**: the commit was merged as it was, the check at the end passed, the tests were not weakened, and its files were left alone.
+2. **Kept**: the commit was merged as it was, the check at the end passed or was not needed, the tests were not weakened, and its files were left alone.
 3. **Not clear**: every other result.
 
 Each signal is shown beside the label, with what it rests on and the step of the rule that gave the label, so nobody has to trust the rule. A weakened test and a file changed again are flags for a person to read. They are not proof of a wrong result: work often goes on in steps on the same files, and a removed test can be right.
@@ -149,7 +149,7 @@ AtKit does not judge the code itself. It reads what followed the agent's claim, 
 def label(r):
     if r.reverted or r.reworked or r.rewritten or r.check == "failed" or r.said in ("bug fix", "redo", "revert"):
         return "not kept"
-    if r.merged_as_is and r.check == "passed" and r.tests_not_weakened and r.left_alone:
+    if r.merged_as_is and r.check in ("passed", "not needed") and r.tests_not_weakened and r.left_alone:
         return "kept"
     return "not clear"
 ```
@@ -407,7 +407,7 @@ The test ran on the history of a desktop application that runs Claude Code and C
 | # | Count | Outcome |
 | --- | --- | --- |
 | 1 | No result here was decided, so no label could be compared. On a developer's own sessions, a sample drawn after the rules were shaped agrees with the person on 93% by the lines alone, from 83 to 100% (Section 4.1) | Supported in Section 4.1, not run here |
-| 2 | 61 ready results, all implied: 0 kept, 0 not kept, 61 not clear. On a developer's own sessions, 1.8% of 2,256 were not kept, from 1.0 to 2.8%, and 69% not clear (Section 4.4) | Cannot be told here; not supported in Section 4.4 |
+| 2 | 61 ready results, all implied: 0 kept, 0 not kept, 61 not clear. On a developer's own sessions, 1.8% of 2,257 were not kept, from 1.0 to 2.8%, and 63% not clear (Section 4.4) | Cannot be told here; not supported in Section 4.4 |
 | 3, 4 | AtKit builds no leads yet | Not run |
 | 5 | An install from PyPI in 2 seconds, and a first report on two days of a developer's own logs in 166 seconds: 403 results, no file written, no model called | Supported |
 | 6 | The application does not host AtKit, so nothing reached past the four surfaces or needed to | Not run as written |
@@ -417,21 +417,21 @@ Two things left every result not clear. Most were code reviews, whose agents try
 
 ### 4.4 Ready on a developer's own sessions
 
-The test of finding 2 also ran on the developer's own sessions of Section 4.1: every ready result in four and a half months of Claude Code's and Codex's own logs, by the lines alone, 2,256 results from 787 tasks. AtKit called no model, and the run took 18 minutes.
+The test of finding 2 also ran on the developer's own sessions of Section 4.1: every ready result in four and a half months of Claude Code's and Codex's own logs, by the lines alone, 2,257 results from 787 tasks. AtKit called no model, and the run took 19 minutes.
 
 | Label | Results | Share, by task |
 | --- | --- | --- |
-| Kept | 668 | 30% (26 to 33) |
+| Kept | 791 | 35% (32 to 39) |
 | Not kept | 41 | 1.8% (1.0 to 2.8) |
-| Not clear | 1,547 | 69% (66 to 72) |
+| Not clear | 1,425 | 63% (60 to 67) |
 
-The bar is one ready result in ten not kept. Of all the ready results, 1.8% were not kept, and of the 709 AtKit decided, 41 were, 5.8% (3.2 to 9.1). Both ranges lie under the bar, so this count does not support finding 2.
+The bar is one ready result in ten not kept. Of all the ready results, 1.8% were not kept, and of the 832 AtKit decided, 41 were, 4.9% (2.7 to 7.8). Both ranges lie under the bar, so this count does not support finding 2.
 
-Nor does it show that ready is enough, because 69% of the results could not be told. Kept needs a build or a test that passed after the last write: for 830 results none ran, and for 583 the log cannot say whether one passed after the last write. So 1.8% is the least share that was not kept, not the share itself.
+Nor does it show that ready is enough, because 63% of the results could not be told. Kept needs a build or a test that passed after the last write: for 613 results none ran, and for 662 the log cannot say whether one passed after the last write. So 1.8% is the least share that was not kept, not the share itself.
 
-One rule of Section 3.2 was shaped on these sessions: a commit whose every line the log shows written keeps the check after those lines. It decides 290 results that would not be clear without it, all as kept. The person labelled 7 of them, and called 6 kept and 1 not clear.
+Three rules of Section 3.2 were shaped on these sessions: a commit whose every line the log shows written keeps the check after those lines, a check in a later turn counts up to the commit, and a commit of text documents alone needs no check. They decide 413 results that would not be clear without them, all as kept. The person labelled 8 of them, and called 7 kept and 1 not clear.
 
-The person's labels of Section 4.1 hint at what the results that could not be told hold. 21 of them are among the 120 the person labelled, and the person called 19 kept and none not kept. Those 21 are no fair draw: the samples were drawn from results AtKit decided, under rules other than these. Of the 41 not kept, the person labelled 21, decided 16, and agreed with AtKit on 12.
+The person's labels of Section 4.1 hint at what the results that could not be told hold. 20 of them are among the 120 the person labelled, and the person called 18 kept and none not kept. Those 20 are no fair draw: the samples were drawn from results AtKit decided, under rules other than these. Of the 41 not kept, the person labelled 21, decided 16, and agreed with AtKit on 12.
 
 ## 5 Limitations
 
