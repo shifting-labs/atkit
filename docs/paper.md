@@ -355,7 +355,7 @@ The test runs on a host application whose agents write a log for every task, and
 Four rules govern the test:
 
 - **Bars first.** Each bar is fixed before its results are read.
-- **Blind labels.** The 30 results of finding 1 are drawn at random with a fixed seed, half from the results AtKit calls kept and half from those it calls not kept, in a mixed order. The person labels them without seeing AtKit's label or the step of the rule that gave it. They see when a result was made, what was said around it, the lines it wrote and what became of them, and its commit. The labels are kept, so a rule can change and be scored again without labelling again.
+- **Blind labels.** The 30 results of finding 1 are drawn at random with a fixed seed, half from the results AtKit calls kept and half from those it calls not kept, the other side filling in where one runs short, in a mixed order. The person labels them without seeing AtKit's label or the step of the rule that gave it. They see when a result was made, what was said around it, the lines it wrote and what became of them, and its commit. The labels are kept, so a rule can change and be scored again without labelling again.
 - **Small samples said plainly.** With 30 labels, an agreement of 80% could lie anywhere from about 63% to 90%. Finding 1 gives a first number, not a final one.
 - **Tuned here, checked elsewhere.** AtKit's rules were shaped on the first application's data. Findings 1 to 4 therefore show that it works where it was tuned. Findings 5 and 7 use a second source that it was not built on.
 
@@ -363,7 +363,7 @@ The full results of such a test are the data of the team that ran it, and they s
 
 ### 4.1 A first check
 
-One developer labelled 120 ready results from their own sessions with a coding agent, in four samples of 30 drawn as the rules above describe, each from tasks the samples before it did not hold. The first three shaped AtKit's rules: where AtKit and the person differed, the signals behind each result were read, and a rule that misread them was changed. The fourth was drawn after that, so it is the test of finding 1. The first 90 were labelled from the words alone, and the fourth from the words, the lines and the commit, as the rules above describe.
+One developer labelled 150 ready results from their own sessions with a coding agent, in five samples of 30 drawn as the rules above describe, each from tasks the samples before it did not hold. The first three shaped AtKit's rules: where AtKit and the person differed, the signals behind each result were read, and a rule that misread them was changed. The fourth was drawn after that as the test of finding 1, and its one misreading was fixed as well. The fifth was drawn only from work made after every rule of Section 3.2 was written, so no rule was shaped on it. The first 90 were labelled from the words alone, and the last 60 from the words, the lines and the commit, as the rules above describe.
 
 | Sample | Lines alone | With the judge |
 | --- | --- | --- |
@@ -372,8 +372,9 @@ One developer labelled 120 ready results from their own sessions with a coding a
 | First 60 | 23 of 31 agree, 74% (58 to 90) | 26 of 31 agree, 84% (71 to 97) |
 | Third 30 | 16 of 23 agree, 70% (48 to 87) | 17 of 23 agree, 74% (57 to 91) |
 | Fourth 30 | 28 of 30 agree, 93% (83 to 100) | 25 of 30 agree, 83% (69 to 97) |
+| Fifth 30 | 30 of 30 agree, 100% (90 to 100) | Not run |
 
-Each count is of the results that both AtKit and the person decided, with a 95% range drawn by task. On the first 60 the share with the judge is over the bar of 80%, but its range is not. The third sample was drawn as the test, and it is under the bar with the judge and without it; its misreadings were fixed after it was scored, so it shaped the rules too. On the fourth, the lines alone agree with the person on 28 of 30 results, and the whole range lies over the bar, so this sample supports finding 1. Both decided all 30. With the judge, AtKit agrees with the person on 25 of 30, 83% (69 to 97), a range that reaches under the bar. Seeing the lines and the commit, the person judged from much of what the lines read, so the two are not independent, and 30 results from one developer are one check, not a final number.
+Each count is of the results that both AtKit and the person decided, with a 95% range drawn by task. On the first 60 the share with the judge is over the bar of 80%, but its range is not. The third sample was drawn as the test, and it is under the bar with the judge and without it; its misreadings were fixed after it was scored, so it shaped the rules too. On the fourth, the lines alone agree with the person on 28 of 30 results, and the whole range lies over the bar, so this sample supports finding 1. Both decided all 30. With the judge, AtKit agrees with the person on 25 of 30, 83% (69 to 97), a range that reaches under the bar. On the fifth, the lines alone agree with the person on all 30, 28 kept and 2 not kept. With every answer alike, drawing tasks again gives no range, so its range is the rule of three, and it lies over the bar: the fifth supports finding 1 on work no rule was shaped on. Its 2 not kept are the only ones among that work's 191 ready results, and 132 of the 191 could not be told, most often because the log cannot say whether a check passed after the last write (80) or none ran (27), so the sample says nothing of those. Seeing the lines and the commit, the person judged from much of what the lines read, so the two are not independent, and 60 results from one developer are two checks, not a final number.
 
 On the first 60, the lines and the person decide 8 results differently. On 7 of them the lines see work kept that the person called not kept: a test passed after the last write, no test was weakened, the lines were left alone, and the commit was merged as it was. Only the person's words tell these apart. The eighth lost most of its lines to a change the person asked for before the commit, which the person did not count against it.
 
@@ -406,7 +407,7 @@ The test ran on the history of a desktop application that runs Claude Code and C
 
 | # | Count | Outcome |
 | --- | --- | --- |
-| 1 | No result here was decided, so no label could be compared. On a developer's own sessions, a sample drawn after the rules were shaped agrees with the person on 93% by the lines alone, from 83 to 100% (Section 4.1) | Supported in Section 4.1, not run here |
+| 1 | No result here was decided, so no label could be compared. On a developer's own sessions, a sample of work made after the rules were written agrees with the person on all 30 by the lines alone, from 90 to 100% (Section 4.1) | Supported in Section 4.1, not run here |
 | 2 | 61 ready results, all implied: 0 kept, 0 not kept, 61 not clear. On a developer's own sessions, 1.8% of 2,257 were not kept, from 1.0 to 2.8%, and 63% not clear (Section 4.4) | Cannot be told here; not supported in Section 4.4 |
 | 3, 4 | AtKit builds no leads yet | Not run |
 | 5 | An install from PyPI in 2 seconds, and a first report on two days of a developer's own logs in 166 seconds: 403 results, no file written, no model called | Supported |
@@ -431,7 +432,7 @@ Nor does it show that ready is enough, because 63% of the results could not be t
 
 Three rules of Section 3.2 were shaped on these sessions: a commit whose every line the log shows written keeps the check after those lines, a check in a later turn counts up to the commit, and a commit of text documents alone needs no check. They decide 413 results that would not be clear without them, all as kept. The person labelled 8 of them, and called 7 kept and 1 not clear.
 
-The person's labels of Section 4.1 hint at what the results that could not be told hold. 20 of them are among the 120 the person labelled, and the person called 18 kept and none not kept. Those 20 are no fair draw: the samples were drawn from results AtKit decided, under rules other than these. Of the 41 not kept, the person labelled 21, decided 16, and agreed with AtKit on 12.
+The person's labels of Section 4.1 hint at what the results that could not be told hold. 20 of them are among the 150 the person labelled, and the person called 18 kept and none not kept. Those 20 are no fair draw: the samples were drawn from results AtKit decided, under rules other than these. Of the 41 not kept, the person labelled 21, decided 16, and agreed with AtKit on 12.
 
 ## 5 Limitations
 
