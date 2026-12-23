@@ -1,6 +1,6 @@
 [project]
 name = "agent-test-kit"
-version = "0.2.0"
+version = "0.2.1"
 description = "Compare coding agents on your own merged pull requests"
 readme = "README.md"
 license = "Apache-2.0"
