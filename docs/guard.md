@@ -1,7 +1,9 @@
-# Guard
+# Replay a permission policy
 
 `atkit guard` replays a permission policy on the commands your agents ran: how many of their command lines it would
 have let through, and the risks among those.
+
+**Experimental.** It has not been tried on a real policy yet.
 
 ```sh
 atkit guard --days 7    # with Claude Code's own settings as the policy

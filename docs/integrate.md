@@ -1,5 +1,8 @@
 # Add AtKit to your agent service
 
+An agent service can write events of its own for [`atkit report`](measure.md), [`atkit check`](check.md) and
+[`atkit guard`](guard.md), which are experimental. [Comparing setups](experiments.md) needs no events.
+
 The files in `examples` are in the source and not in the package, so run what uses them from a copy of the source.
 
 A service needs three things: it writes events as its agents work, runs one command, and reads four JSON files.
@@ -69,9 +72,24 @@ A harness writes one file for each task, one JSON object on each line. The first
 {"kind": "result", "task": "t1", "turn": 3, "at": "2026-11-29T10:02:30Z", "ready": true, "commit": "4f2a9c1"}
 ```
 
-Every event has `kind`, `task`, `turn` and `at`, its time in UTC. The kinds are `turn_start`, `turn_end`, `message`,
-`call_start`, `call_end`, `ask`, `answer`, `usage`, `result` and `stage`. The check reads four of them: `call_start`,
-`call_end`, `message` and `result`.
+AtKit refuses a file whose first line names another version. Every event has `kind`, `task`, `turn` and `at`, its time
+in UTC. These are the kinds AtKit reads, and the fields each may have besides those:
+
+| Kind | Says | Its own fields |
+| --- | --- | --- |
+| `turn_start` | A turn began | `provider`, `model`, `effort`, `setup`, `harness_version`, `base`, `agent_session` |
+| `turn_end` | A turn ended | `outcome`: `completed`, `failed`, `stopped` or `interrupted` |
+| `message` | The person wrote to the agent | `mode`: `start` where the message began a turn |
+| `call_start` | A command or a tool call began | `id`, `type`: `command`, `tool` or `subagent`, `name`, `check`, and `line` for a command |
+| `call_end` | That call ended | `id`, `failed`, `exit`, `wrote`, `files`, `added`, `removed`, `sketches`, `asked` |
+| `ask` | The agent asked the person to allow something | `id`, `what`: `command`, `file` or `other` |
+| `answer` | The ask was settled | `id`, `outcome`: `allowed`, `denied` or `ran out` |
+| `usage` | The tokens a turn or a model call spent | `input`, less what came from a cache, `output`, `model`, `effort` |
+| `result` | The agent reported its work | `ready`, `commit`, `implied`, `repo` |
+| `stage` | The work entered a stage on its way | `stage`, `done` |
+
+A label rests on `call_start`, `call_end`, `message` and `result` alone. The other kinds add to what the report, the
+check and Guard can say.
 
 A file holds one task, and a task one file. AtKit reads one file at a time and keeps only the results, so memory
 holds one task however long the history is. `atkit.read` and `atkit.results` both give their items one at a time.

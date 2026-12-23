@@ -3,6 +3,7 @@
 An experiment gives coding agents work your repository has already finished. Each task is a pull request that was
 merged and that names the issue it fixed. The agent starts where that pull request started, reads only the issue,
 and works without the network. AtKit then runs the pull request's own tests on what the agent wrote.
+[The results](results.md) show one such experiment.
 
 ## Run an experiment
 
@@ -148,6 +149,10 @@ met the same task. The line names the setup that solved more only where the whol
 otherwise says it is not clear. An agent does not do the same thing twice, so run each setup at least twice with
 `--runs 2` to see how often it repeats its own result.
 
+Few tasks show only a large gap: a range gets about half as wide with four times the tasks. So where the answer is not
+clear, add tasks before you add runs. Raise `tasks` in the experiment's `experiment.json` and run it again. It keeps the
+runs it has.
+
 Where an experiment's runs were scored by different versions of AtKit, whose rules may differ, `results` says so.
 `rescore` then scores each of those runs again from the change it saved, under the AtKit that runs it, with no agent
 and no tokens. It builds each task again at its start, and keeps the task's check and how its existing tests fared
@@ -155,6 +160,8 @@ there.
 
 ## Known limits
 
+- On a public repository, a model may have met a fix in its training. Set `--since` to a day
+  after its training data ends.
 - The agent can read this machine's other files. Its sandbox cuts the network, not reads.
   A run whose output names the clone the task came from is marked in its saved record.
 - The checks before the first run cost a few tokens: Claude Code asks its model once, and Codex is asked for one word.

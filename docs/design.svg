@@ -1,44 +1,39 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 432" width="760" height="432" role="img" aria-labelledby="title" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" text-anchor="middle" fill="#1f2328">
-  <title id="title">One event format feeds Measure, Improve and Guard. Results that were not kept return to Improve as cases, and each part ends in a decision with its evidence.</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 284" width="760" height="284" role="img" aria-labelledby="title" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" text-anchor="middle" fill="#1f2328">
+  <title id="title">Each setup gets the issue of a merged pull request and the code from before its fix. The pull request's own tests score every run, and a table says which setup solved more, or that it is not clear.</title>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#818b98"/></marker>
   </defs>
   <!-- A background of its own keeps the picture readable on a dark page. -->
-  <rect x="0.5" y="0.5" width="759" height="431" rx="8" fill="#ffffff" stroke="#d1d9e0"/>
-  <text x="24" y="34" font-size="15" font-weight="600" text-anchor="start">One event format feeds three parts, and results not kept return as cases</text>
+  <rect x="0.5" y="0.5" width="759" height="283" rx="8" fill="#ffffff" stroke="#d1d9e0"/>
+  <text x="24" y="34" font-size="15" font-weight="600" text-anchor="start">Every setup gets the same work, and your own tests decide</text>
 
   <g fill="none" stroke="#818b98" stroke-width="1.25" marker-end="url(#arrow)">
-    <path d="M132 96V128"/><path d="M380 96V128"/><path d="M628 96V128"/>
-    <path d="M132 184V216"/><path d="M380 184V216"/><path d="M628 184V216"/>
-    <path d="M132 288V352"/><path d="M380 288V352"/><path d="M628 288V352"/>
-    <path d="M200 288V308H312V288"/>
+    <path d="M160 118H244V88H264"/><path d="M244 118V148H264"/>
+    <path d="M400 88H420V118H440"/><path d="M400 148H420V118H440"/>
+    <path d="M576 118H616"/>
+    <path d="M92 164V212H508V164"/>
   </g>
 
   <g fill="none" stroke="#818b98" stroke-width="1.25">
-    <rect x="24" y="56" width="216" height="40" rx="8"/><rect x="272" y="56" width="216" height="40" rx="8"/><rect x="520" y="56" width="216" height="40" rx="8"/>
-    <rect x="24" y="216" width="216" height="72" rx="8"/><rect x="272" y="216" width="216" height="72" rx="8"/><rect x="520" y="216" width="216" height="72" rx="8"/>
-    <rect x="24" y="352" width="712" height="56" rx="8"/>
+    <rect x="24" y="72" width="136" height="92" rx="8"/>
+    <rect x="264" y="64" width="136" height="48" rx="8"/><rect x="264" y="124" width="136" height="48" rx="8"/>
+    <rect x="616" y="72" width="120" height="92" rx="8"/>
   </g>
-  <rect x="24" y="128" width="712" height="56" rx="8" fill="#ddf4ff" stroke="#0969da" stroke-width="2"/>
-
-  <text x="132" y="80">OpenTelemetry spans</text>
-  <text x="380" y="80">Agent logs</text>
-  <text x="628" y="80">Internal agent service logs</text>
+  <rect x="440" y="72" width="136" height="92" rx="8" fill="#ddf4ff" stroke="#0969da" stroke-width="2"/>
 
   <g font-weight="600">
-    <text x="380" y="152">One event format</text>
-    <text x="132" y="240">Measure</text>
-    <text x="380" y="240">Improve</text>
-    <text x="628" y="240">Guard</text>
-    <text x="380" y="376">A decision with its evidence</text>
+    <text x="92" y="114">A merged pull</text><text x="92" y="131">request of yours</text>
+    <text x="332" y="85">Setup A</text><text x="332" y="145">Setup B</text>
+    <text x="508" y="106">The pull request's</text><text x="508" y="123">own tests</text>
+    <text x="676" y="106">Which solved</text><text x="676" y="123">more?</text>
   </g>
 
   <g font-size="11.5" fill="#59636e">
-    <text x="380" y="170">Readers fill it, and a harness can also write it directly</text>
-    <text x="132" y="257">time, calls and leads</text><text x="132" y="274">was each result kept?</text>
-    <text x="380" y="257">did a change help?</text><text x="380" y="274">same cases, every setting</text>
-    <text x="628" y="257">replay a permission policy</text><text x="628" y="274">one record per change</text>
-    <text x="256" y="326">results not kept become cases</text>
-    <text x="380" y="394">every number with the range it could lie in</text>
+    <text x="202" y="110">its issue, and</text><text x="202" y="134">the code before</text><text x="202" y="148">the fix</text>
+    <text x="332" y="102">fixes the issue alone</text><text x="332" y="162">fixes the issue alone</text>
+    <text x="508" y="143">score every run</text>
+    <text x="676" y="143">or "not clear"</text>
+    <text x="300" y="204">its tests, which prove the fix</text>
+    <text x="380" y="256">A setup is an agent with its model and its effort. It works without the network, in a copy of its own.</text>
   </g>
 </svg>

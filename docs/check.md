@@ -3,6 +3,9 @@
 `atkit check` compares your agents' work before a change with their work since, and says for each of five numbers
 whether the change helped, made it worse, or is not clear.
 
+**Experimental.** Its verdicts have not been checked against a change whose effect is known. To compare two setups on
+the same work, [run an experiment](experiments.md) instead.
+
 ```sh
 atkit check                       # each change the agents' logs show
 atkit check --since 2026-11-01    # a change of your own, made on that day

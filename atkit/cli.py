@@ -274,7 +274,7 @@ def judged(results, makers):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="atkit", description="An agent test kit: test coding agents on the work they really did.")
+    parser = argparse.ArgumentParser(prog="atkit", description="Compare coding agents on your own merged pull requests.")
     commands = parser.add_subparsers(dest="command", required=True)
     shared = argparse.ArgumentParser(add_help=False)
     # ponytail: one reader so far. Pick among readers here once there is a second.

@@ -1,7 +1,10 @@
-# How Measure works
+# What became of your agents' work
 
-Measure is the first part of AtKit. Its first version answers three questions: was the work kept, is it moving or
-stuck, and what did the agents run. [The paper](paper.md) has the whole design.
+`atkit report` reads your agents' logs and your Git history, and answers three questions: was the work kept, is it
+moving or stuck, and what did the agents run.
+
+**Experimental.** For most results it cannot tell, and kept does not mean free of bugs.
+[The results](results.md#the-kept-label-experimental) have the numbers.
 
 The files in `examples` are in the source and not in the package, so run what uses them from a copy of the source.
 
@@ -9,7 +12,8 @@ The files in `examples` are in the source and not in the package, so run what us
 
 A coding agent ends a task by calling its work ready. AtKit checks that claim against
 what happened next, and labels each result **kept**, **not kept** or **not clear**. Kept means the work stayed as
-the agent left it. Not kept means it had to be fixed, redone or thrown away.
+the agent left it. Not kept means it had to be fixed, redone or thrown away. Neither says that the work was right: a bug
+found and fixed after the merge leaves the label as it was.
 
 It reads four signals, from the agent's events and the repository's history. No model is called, and nothing leaves
 the machine.
@@ -219,8 +223,8 @@ only their files, a later write to one of them counts as changed again, and such
 not kept.
 
 The kept share counts decided results only, and the report says how few of all the results those are. Read it
-with care: none of these labels has been checked against a person's judgement yet, and a result whose lines were
-rewritten later in the same conversation may have been a step on the way and not a mistake.
+with care: a result whose lines were rewritten later in the same conversation may have been a step on the way and not a
+mistake.
 
 ## The judge
 
@@ -301,10 +305,8 @@ In a copy of the source, `examples/label_by_hand.py` is a small host of its own,
 
 ## Known limits
 
-- One person has labelled 150 results of their own. On 30 drawn from work made after its rules were written, AtKit's
-  lines alone agree with them on all 30, from 90 to 100%, over the bar of 80%, but only 2 of the 30 were not kept, and
-  the judge did not read that sample. That person saw the lines and the commit AtKit reads, so the two labels are not
-  independent. How often its labels match elsewhere is not known.
+- One person has checked the labels, on work of their own. [The results](results.md#the-kept-label-experimental) say how
+  often the two agreed. How often they match elsewhere is not known.
 - Codex's shell commands name no file and no line they wrote, and a file Claude Code lists past its room for patches
   names no line.
 - A tool that writes a file or runs a command without saying so, and a Git hook that edits files, are not seen.
